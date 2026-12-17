@@ -231,6 +231,7 @@ func verify(ctx context.Context, in c.Input, env c.Env, addresses []string, know
 	routes := map[string]*routing{}
 	var domains []string
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 6)
 	errors := make([][2]error, len(out))
 	for i, address := range addresses {
 		v := &out[i]
@@ -272,15 +273,27 @@ func verify(ctx context.Context, in c.Input, env c.Env, addresses []string, know
 			if known, ok := knownPGP[v.Email]; ok {
 				v.PGPKey = known
 			} else {
-				wg.Go(func() { v.PGPKey, errors[i][0] = checkProof(ctx, env.Net, key, v.Email) })
+				wg.Go(func() {
+					slots <- struct{}{}
+					defer func() { <-slots }()
+					v.PGPKey, errors[i][0] = checkProof(ctx, env.Net, key, v.Email)
+				})
 			}
 		}
 		if in.UseSource(avatar) && !in.Bool("no-gravatar", false) {
-			wg.Go(func() { v.Gravatar, errors[i][1] = checkProof(ctx, env.Net, avatar, v.Email) })
+			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				v.Gravatar, errors[i][1] = checkProof(ctx, env.Net, avatar, v.Email)
+			})
 		}
 	}
 	for _, d := range domains {
-		wg.Go(func() { routes[d].lookup(ctx, env.Net, in, d) })
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			routes[d].lookup(ctx, env.Net, in, d)
+		})
 	}
 	wg.Wait()
 	for _, d := range domains {

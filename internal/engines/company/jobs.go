@@ -111,11 +111,47 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		r.Fail(c.UsageError("invalid company or board slug"))
 		return
 	}
+	var extra []jobBatch
+	for _, id := range []string{"linkedin", "hn"} {
+		if !in.Bool(id, false) || len(in.Sources) > 0 && !slices.Contains(in.Sources, id) {
+			continue
+		}
+		query := strings.TrimSpace(company + " " + in.String("query"))
+		target := hn + "/api/v1/search_by_date?" + url.Values{"query": {query}, "tags": {"comment"}, "restrictSearchableAttributes": {"comment_text"}}.Encode()
+		if id == "linkedin" {
+			v := url.Values{"keywords": {query}}
+			if l := in.String("location"); l != "" {
+				v.Set("location", l)
+			}
+			target = linkedin + "/jobs-guest/jobs/api/seeMoreJobPostings/search?" + v.Encode()
+		}
+		extra = append(extra, jobBatch{id: id, target: target})
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 5)
+	runBatch := func(b *jobBatch) {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			resp, err := get(ctx, env, b.id, b.target)
+			if err != nil {
+				b.err = err
+				return
+			}
+			b.items, b.err = parseJobs(b.id, b.target, resp.Body)
+		})
+	}
+	// Start optional linkedin/hn fetches concurrently with /careers detection.
+	for i := range extra {
+		runBatch(&extra[i])
+	}
 	found := map[string]string{}
 	if ats == "auto" || ats == "workday" {
-		found = careerBoards(ctx, env, companyURL(raw))
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		found = careerBoards(cctx, env, companyURL(raw))
+		cancel()
 	}
-	var batches []jobBatch
+	var atsBatches []jobBatch
 	for _, b := range boards {
 		if !in.UseSource(b) || ats != "auto" && ats != b.ID {
 			continue
@@ -130,40 +166,18 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 				token = raw
 			}
 		}
-		batches = append(batches, jobBatch{id: b.ID, target: boardURL(b.ID, token)})
+		atsBatches = append(atsBatches, jobBatch{id: b.ID, target: boardURL(b.ID, token)})
 	}
-	for _, id := range []string{"linkedin", "hn"} {
-		if !in.Bool(id, false) || len(in.Sources) > 0 && !slices.Contains(in.Sources, id) {
-			continue
-		}
-		query := strings.TrimSpace(company + " " + in.String("query"))
-		target := hn + "/api/v1/search_by_date?" + url.Values{"query": {query}, "tags": {"comment"}, "restrictSearchableAttributes": {"comment_text"}}.Encode()
-		if id == "linkedin" {
-			v := url.Values{"keywords": {query}}
-			if l := in.String("location"); l != "" {
-				v.Set("location", l)
-			}
-			target = linkedin + "/jobs-guest/jobs/api/seeMoreJobPostings/search?" + v.Encode()
-		}
-		batches = append(batches, jobBatch{id: id, target: target})
-	}
-	if len(batches) == 0 {
+	if len(atsBatches)+len(extra) == 0 {
+		wg.Wait()
 		r.Fail(c.NotFoundError("no matching public careers board link"))
 		return
 	}
-	var wg sync.WaitGroup
-	for i := range batches {
-		b := &batches[i]
-		wg.Go(func() {
-			resp, err := get(ctx, env, b.id, b.target)
-			if err != nil {
-				b.err = err
-				return
-			}
-			b.items, b.err = parseJobs(b.id, b.target, resp.Body)
-		})
+	for i := range atsBatches {
+		runBatch(&atsBatches[i])
 	}
 	wg.Wait()
+	batches := append(atsBatches, extra...)
 	seen := map[string]bool{}
 	var failed error
 	ok := false

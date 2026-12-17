@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
@@ -138,20 +140,55 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 			return
 		}
 		before := r.Count
+		var batch []c.Job
 		for _, j := range cards(doc, u) {
 			if seen[j.ID] {
 				continue
 			}
 			seen[j.ID] = true
-			if hydrate {
-				full, err := detail(ctx, net, j.ID)
-				if err != nil {
-					r.Warn(err.Error(), true)
-					if d := c.ErrorFrom(err); d.ExitCode == c.ExitUpstreamRefused || d.ExitCode == c.ExitPolicy {
-						// Keep the remaining cards already received but make no more requests.
-						hydrate, stop = false, true
+			batch = append(batch, j)
+			if before+len(batch) >= in.Limit {
+				break
+			}
+		}
+		if hydrate && len(batch) > 0 {
+			type hydrated struct {
+				job c.Job
+				err error
+			}
+			res := make([]hydrated, len(batch))
+			var stopped atomic.Bool
+			var wg sync.WaitGroup
+			slots := make(chan struct{}, 4)
+			for i, j := range batch {
+				wg.Go(func() {
+					slots <- struct{}{}
+					defer func() { <-slots }()
+					if stopped.Load() || ctx.Err() != nil {
+						return
 					}
-				} else {
+					full, err := detail(ctx, net, j.ID)
+					res[i] = hydrated{job: full, err: err}
+					if err != nil {
+						if d := c.ErrorFrom(err); d.ExitCode == c.ExitUpstreamRefused || d.ExitCode == c.ExitPolicy {
+							stopped.Store(true)
+						}
+					}
+				})
+			}
+			wg.Wait()
+			if stopped.Load() {
+				// Keep the remaining cards already received but make no more requests.
+				hydrate, stop = false, true
+			}
+			for i := range batch {
+				if res[i].err != nil {
+					r.Warn(res[i].err.Error(), true)
+					continue
+				}
+				if res[i].job.ID != "" {
+					j := batch[i]
+					full := res[i].job
 					full.Company = cmp.Or(full.Company, j.Company)
 					full.CompanyURL = cmp.Or(full.CompanyURL, j.CompanyURL)
 					full.Title = cmp.Or(full.Title, j.Title)
@@ -159,9 +196,11 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 					full.PostedAt = cmp.Or(full.PostedAt, j.PostedAt)
 					full.URL = j.URL
 					full.Evidence = append(full.Evidence, j.Evidence...)
-					j = full
+					batch[i] = full
 				}
 			}
+		}
+		for _, j := range batch {
 			r.Add(j)
 			if r.Count >= in.Limit {
 				return

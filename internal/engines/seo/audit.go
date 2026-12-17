@@ -252,8 +252,11 @@ func checkLinks(ctx context.Context, env c.Env, doc *htmlx.Node, report *c.SEORe
 			break
 		}
 	}
+	slots := make(chan struct{}, 6)
 	for i, link := range report.Page.Links {
 		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			resp, err := env.Net.Fetch(ctx, c.HTTPRequest{Source: "directed", Method: "HEAD", URL: link.URL})
 			if err != nil {
 				errs[i] = err
