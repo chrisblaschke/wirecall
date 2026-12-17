@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,10 +19,12 @@ func TestTenantScope(t *testing.T) {
 		com.sa co.ae ac.ae eu.org github.io gitlab.io pages.dev vercel.app
 		netlify.app herokuapp.com appspot.com cloudfront.net s3.amazonaws.com
 		azurewebsites.net web.app firebaseapp.com fly.dev onrender.com workers.dev
-		readthedocs.io substack.com medium.com
+		readthedocs.io substack.com medium.com blogspot.com myshopify.com
+		webflow.io r2.dev trycloudflare.com deno.dev azurestaticapps.net
+		elasticbeanstalk.com githubusercontent.com
 	`) {
 		a, b := "a."+suffix, "b."+suffix
-		if site("shop."+a) != a || !withinSite("shop."+a, a) || withinSite(b, a) || withinSite(a, suffix) {
+		if site("shop."+a) != "shop."+a || !withinSite("shop."+a, a) || withinSite(b, a) || withinSite(a, suffix) {
 			t.Errorf("incorrect tenant boundary at %s", suffix)
 		}
 		for _, scope := range []contracts.ScopePolicy{contracts.ScopeSameSite, contracts.ScopeSeedOnly} {
@@ -33,10 +37,58 @@ func TestTenantScope(t *testing.T) {
 			if !s.addSeed("shop."+a, true) || s.seedFor("shop."+a) == "" || s.seedFor(b) != "" || s.dnsInScope(b) {
 				t.Errorf("%s failed to isolate %s: seeds %v", scope, a, s.seeds)
 			}
-			if (s.seedFor(a) != "") != (scope == contracts.ScopeSameSite) {
+			if s.seedFor(a) != "" || s.dnsInScope(a) {
 				t.Errorf("%s unexpected scope for %s", scope, a)
 			}
 		}
+	}
+}
+
+func TestSeedBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		seed, host string
+		want       bool
+	}{
+		{"api.example.com", "api.example.com", true},
+		{"api.example.com", "admin.example.com", false},
+		{"api.example.com", "v2.api.example.com", true},
+		{"api.example.com", "notapi.example.com", false},
+		{"victim.blogspot.com", "attacker.blogspot.com", false},
+		{"victim.unlisted.test", "attacker.unlisted.test", false},
+		{"example.co.uk", "sub.example.co.uk", true},
+		{"example.co.uk", "other.co.uk", false},
+		{"www.www.example.com", "admin.example.com", false},
+	} {
+		t.Run(tc.seed+"/"+tc.host, func(t *testing.T) {
+			for _, scope := range []contracts.ScopePolicy{contracts.ScopeSameSite, contracts.ScopeSeedOnly} {
+				s := session(t, spec(contracts.DirectedSpec{Scope: scope, DNS: true, SMTP: true}), "", nil, publicIP)
+				if !s.addSeed(tc.seed, true) {
+					t.Fatalf("%s rejected seed", scope)
+				}
+				wantHTTP := tc.want && (scope == contracts.ScopeSameSite || tc.host == tc.seed)
+				if got := s.seedFor(tc.host); (got != "") != wantHTTP {
+					t.Errorf("%s HTTP matched %q, want in scope: %v", scope, got, wantHTTP)
+				}
+				if got := s.dnsInScope(tc.host); got != tc.want {
+					t.Errorf("%s DNS in scope: %v, want %v", scope, got, tc.want)
+				}
+				// Null MX lets an allowed probe finish without making a connection.
+				s.lookupMX = func(context.Context, string) ([]*net.MX, error) {
+					return []*net.MX{{Host: "."}}, nil
+				}
+				_, err := s.ProbeSMTP(t.Context(), contracts.SMTPProbe{Domain: tc.host, Recipients: []string{"test@" + tc.host}})
+				if tc.want && err != nil || !tc.want && kindOf(err) != contracts.ErrScope {
+					t.Errorf("%s SMTP: %v, want in scope: %v", scope, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestMostSpecificSeedWins(t *testing.T) {
+	s := session(t, spec(contracts.DirectedSpec{Scope: contracts.ScopeSameSite}), "example.com", nil, publicIP)
+	if !s.addSeed("www.api.example.com", true) || s.seedFor("v2.api.example.com") != "api.example.com" {
+		t.Fatalf("wrong redirect budget for overlapping seeds %v", s.seeds)
 	}
 }
 

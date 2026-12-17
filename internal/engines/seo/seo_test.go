@@ -81,6 +81,17 @@ func TestHeaders(t *testing.T) {
 	}
 }
 
+func TestSubdomainsRejectsPublicSuffixBeforeFetch(t *testing.T) {
+	for _, domain := range []string{"co.uk", "*.GitHub.IO.", "blogspot.com", "www.co.uk"} {
+		f := nettest.New()
+		in := c.Input{Args: map[string]any{"domain": domain}}
+		r := (Engine{"subdomains"}).Run(t.Context(), in, f.Env())
+		if r.ExitCode() != c.ExitUsage || !strings.Contains(r.Error.Message, "public or shared suffix") || len(f.Requests()) != 0 {
+			t.Errorf("%s: expected usage error before fetch, got %+v, calls %v", domain, r.Error, f.URLs())
+		}
+	}
+}
+
 func TestSubdomains(t *testing.T) {
 	const d = "example.org"
 	f := nettest.New().

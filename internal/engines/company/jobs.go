@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -149,6 +150,9 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	if ats == "auto" || ats == "workday" {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		found = careerBoards(cctx, env, companyURL(raw))
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			r.Warn("careers page detection timed out; board links may be missing", true)
+		}
 		cancel()
 	}
 	var atsBatches []jobBatch

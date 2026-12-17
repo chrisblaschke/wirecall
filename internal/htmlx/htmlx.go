@@ -359,6 +359,11 @@ func firstNonEmpty(v ...string) string {
 
 func baseURLOf(doc *Node, pageURL string) *url.URL {
 	base, _ := url.Parse(pageURL)
+	return doc.BaseURL(base)
+}
+
+// BaseURL resolves the document's first base href against the page URL.
+func (doc *Node) BaseURL(base *url.URL) *url.URL {
 	if b := doc.First("base[href]"); b != nil {
 		href, _ := b.Attr("href")
 		if u := resolveURL(base, href); u != nil {

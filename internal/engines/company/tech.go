@@ -11,6 +11,7 @@ import (
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 // Original MIT-licensed rules for public products. Match asset domains on a
@@ -134,6 +135,11 @@ func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string)
 	if doc == nil {
 		return
 	}
+	page, err := url.Parse(target)
+	if err != nil {
+		return
+	}
+	base, pageHost := doc.BaseURL(page), page.Hostname()
 	var visit func(*htmlx.Node)
 	visit = func(n *htmlx.Node) {
 		if n.Type == htmlx.ElementNode {
@@ -180,11 +186,11 @@ func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string)
 				}
 			case "script", "iframe":
 				if srcAttr != "" {
-					s.matchAssetURL(srcAttr, target)
+					s.matchAssetURL(srcAttr, target, base, pageHost)
 				}
 			case "link":
 				if hrefAttr != "" && linkAssetRel(relAttr) {
-					s.matchAssetURL(hrefAttr, target)
+					s.matchAssetURL(hrefAttr, target, base, pageHost)
 				}
 			}
 		}
@@ -195,17 +201,20 @@ func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string)
 	visit(doc)
 }
 
-func (s *signals) matchAssetURL(raw, target string) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
+func (s *signals) matchAssetURL(raw, target string, base *url.URL, pageHost string) {
+	u, err := base.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return
 	}
-	if host := strings.ToLower(u.Hostname()); host != "" {
-		for _, r := range assetRules {
-			if suffix(host, r.Value) {
-				s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
-			}
+	host := strings.ToLower(u.Hostname())
+	for _, r := range assetRules {
+		if suffix(host, r.Value) {
+			s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
 		}
+	}
+	// A partner's asset path describes the partner, not the page.
+	if !textx.SameSite(host, pageHost) {
+		return
 	}
 	if path := strings.ToLower(u.Path); path != "" {
 		for _, r := range pathRules {

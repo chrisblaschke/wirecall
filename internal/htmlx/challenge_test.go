@@ -101,7 +101,7 @@ func TestDetectChallengePositive(t *testing.T) {
 			name:     "generic recaptcha interstitial",
 			status:   200,
 			headers:  map[string][]string{"Content-Type": {"text/html"}},
-			body:     `<!doctype html><html><body><form class="challenge-form"><div class="g-recaptcha"></div></form></body></html>`,
+			body:     `<!doctype html><html><body><p>Checking your browser</p><form class="challenge-form"><div class="g-recaptcha"></div></form></body></html>`,
 			provider: "captcha",
 		},
 	}
@@ -115,6 +115,35 @@ func TestDetectChallengePositive(t *testing.T) {
 				t.Fatalf("got provider %q want %q (reason=%q)", m.Provider, tc.provider, m.Reason)
 			}
 		})
+	}
+}
+
+func TestChallengeSensorsNeedCorroboration(t *testing.T) {
+	for _, marker := range []string{
+		"_pxhd", "window._pxappid", "akam-sw", "akamai_bm", "visid_incap", "incap_ses_",
+		"g-recaptcha", "h-captcha", "hcaptcha.com/1/api.js", "challenge-form",
+	} {
+		body := []byte(`<title>Login</title><form id="` + marker + `">Sign in</form>`)
+		if m, ok := DetectChallenge(200, nil, body); ok {
+			t.Errorf("200 login with %s flagged as %+v", marker, m)
+		}
+		if _, ok := DetectChallenge(403, nil, body); !ok {
+			t.Errorf("missed 403 with %s", marker)
+		}
+	}
+	body := []byte(`<form class="challenge-form">Contact us<div class="g-recaptcha"></div></form><script>window._pxAppId="test";</script>`)
+	if m, ok := DetectChallenge(200, nil, body); ok {
+		t.Errorf("contact form flagged as %+v", m)
+	}
+}
+
+func TestChallengeSensorCorroboratesShortPhrase(t *testing.T) {
+	body := "<p>Checking your browser</p>" + strings.Repeat("Please wait. ", 70)
+	if _, ok := DetectChallenge(200, nil, []byte(body)); ok {
+		t.Fatal("short phrase alone should not flag a longer page")
+	}
+	if m, ok := DetectChallenge(200, nil, []byte(body+`<div class="g-recaptcha"></div>`)); !ok || m.Provider != "captcha" {
+		t.Fatalf("missed browser check with CAPTCHA: %+v", m)
 	}
 }
 

@@ -97,7 +97,7 @@ func DetectChallenge(status int, headers map[string][]string, body []byte) (Chal
 	if containsAny(lower,
 		"/cdn-cgi/challenge-platform/", "cf-chl-", "cf-turnstile",
 		"challenges.cloudflare.com/turnstile", "window._cf_chl_opt",
-		"challenge-running", `id="challenge-form"`, `id='challenge-form'`,
+		"challenge-running",
 	) {
 		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare challenge marker"}, true
 	}
@@ -119,8 +119,7 @@ func DetectChallenge(status int, headers map[string][]string, body []byte) (Chal
 
 	// PerimeterX / HUMAN.
 	if containsAny(lower,
-		"px-captcha", "_pxhd", "px-block", "window._pxappid",
-		"perimeterx.net/", "captcha.px-cdn.net", "captcha.px-cloud.net",
+		"px-captcha", "px-block", "captcha.px-cdn.net", "captcha.px-cloud.net",
 	) {
 		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx challenge marker"}, true
 	}
@@ -132,7 +131,7 @@ func DetectChallenge(status int, headers map[string][]string, body []byte) (Chal
 	}
 
 	// Akamai Bot Manager.
-	if containsAny(lower, "/_sec/cp_challenge/", "akam-sw", "bm-verify", "akamai_bm") {
+	if containsAny(lower, "/_sec/cp_challenge/", "bm-verify") {
 		return ChallengeMatch{Provider: "akamai", Reason: "akamai challenge marker"}, true
 	}
 	if strings.Contains(title, "access denied") && containsAny(lower, "errors.edgesuite.net", "reference #", "akamai") {
@@ -146,27 +145,57 @@ func DetectChallenge(status int, headers map[string][]string, body []byte) (Chal
 	}
 
 	// Imperva / Incapsula.
-	if containsAny(lower, "/_incapsula_resource", "incapsula incident id", "visid_incap", "incap_ses_") {
+	if containsAny(lower, "/_incapsula_resource", "incapsula incident id") {
 		return ChallengeMatch{Provider: "incapsula", Reason: "incapsula challenge marker"}, true
 	}
 	if strings.Contains(title, "pardon our interruption") {
 		return ChallengeMatch{Provider: "incapsula", Reason: "pardon our interruption title"}, true
 	}
 
-	// Generic CAPTCHA widgets and challenge forms.
-	if containsAny(lower, "anomaly.js", "anomaly-modal", "challenge-form", "g-recaptcha", "h-captcha", "hcaptcha.com/1/api.js") {
-		return ChallengeMatch{Provider: "captcha", Reason: "captcha widget marker"}, true
-	}
-	if strings.HasPrefix(title, "captcha") || containsAny(title, "captcha verification", "human verification", "are you a robot", "robot or human") {
-		return ChallengeMatch{Provider: "captcha", Reason: "captcha title"}, true
+	if containsAny(lower, "anomaly.js", "anomaly-modal") {
+		return ChallengeMatch{Provider: "captcha", Reason: "captcha challenge marker"}, true
 	}
 
-	// Generic thin-body interstitials.
-	if strings.Contains(title, "access denied") && (non200 || veryThin) {
-		return ChallengeMatch{Provider: "interstitial", Reason: "access denied title"}, true
+	// Short login and contact forms often include sensors or widgets. On a
+	// successful response, require independent evidence of an interstitial.
+	captchaTitle := strings.HasPrefix(title, "captcha") || containsAny(title, "captcha verification", "human verification", "are you a robot", "robot or human")
+	sensor := challengeSensor(lower)
+	reason := interstitialReason(title, visible, non200 || veryThin || sensor.Provider != "")
+	if sensor.Provider != "" && (non200 || captchaTitle || reason != "") {
+		return sensor, true
 	}
-	if (non200 || veryThin) && strings.Contains(visible, "checking your browser") {
-		return ChallengeMatch{Provider: "interstitial", Reason: "browser check interstitial"}, true
+	if captchaTitle {
+		return ChallengeMatch{Provider: "captcha", Reason: "captcha title"}, true
+	}
+	if reason != "" {
+		return ChallengeMatch{Provider: "interstitial", Reason: reason}, true
+	}
+	return ChallengeMatch{}, false
+}
+
+func challengeSensor(lower string) ChallengeMatch {
+	switch {
+	case containsAny(lower, "_pxhd", "window._pxappid", "perimeterx.net/"):
+		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx challenge marker"}
+	case containsAny(lower, "akam-sw", "akamai_bm"):
+		return ChallengeMatch{Provider: "akamai", Reason: "akamai challenge marker"}
+	case containsAny(lower, "visid_incap", "incap_ses_"):
+		return ChallengeMatch{Provider: "incapsula", Reason: "incapsula challenge marker"}
+	case containsAny(lower, `id="challenge-form"`, `id='challenge-form'`):
+		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare challenge marker"}
+	case containsAny(lower, "challenge-form", "g-recaptcha", "h-captcha", "hcaptcha.com/1/api.js"):
+		return ChallengeMatch{Provider: "captcha", Reason: "captcha widget marker"}
+	}
+	return ChallengeMatch{}
+}
+
+func interstitialReason(title, visible string, allowShortPhrases bool) string {
+	// Generic thin-body interstitials.
+	if strings.Contains(title, "access denied") && allowShortPhrases {
+		return "access denied title"
+	}
+	if allowShortPhrases && strings.Contains(visible, "checking your browser") {
+		return "browser check interstitial"
 	}
 	if containsAny(visible,
 		"enable javascript and cookies to continue",
@@ -182,13 +211,13 @@ func DetectChallenge(status int, headers map[string][]string, body []byte) (Chal
 		"complete the security check to access",
 		"access to this page has been denied because we believe you are using automation tools",
 	) {
-		return ChallengeMatch{Provider: "interstitial", Reason: "interstitial challenge text"}, true
+		return "interstitial challenge text"
 	}
-	if (non200 || veryThin) && strings.Contains(visible, "one more step") && strings.Contains(visible, "security check") {
-		return ChallengeMatch{Provider: "interstitial", Reason: "security check interstitial"}, true
+	if allowShortPhrases && strings.Contains(visible, "one more step") && strings.Contains(visible, "security check") {
+		return "security check interstitial"
 	}
 
-	return ChallengeMatch{}, false
+	return ""
 }
 
 // DetectWalled reports whether an HTTP response is a sign-in wall. On HTTP 200

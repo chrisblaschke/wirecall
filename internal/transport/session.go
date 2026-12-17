@@ -144,10 +144,10 @@ func (s *Session) addSeed(host string, learned bool) bool {
 	return true
 }
 
-// seedFor returns the seed that puts host in directed scope, or "".
+// seedFor keeps seed_only HTTP requests exact.
 func (s *Session) seedFor(host string) string {
 	if s.o.Spec.Directed.Scope == contracts.ScopeSameSite {
-		host = site(host)
+		return s.siteSeedFor(host)
 	}
 	if s.seeds[host] {
 		return host
@@ -155,18 +155,25 @@ func (s *Session) seedFor(host string) string {
 	return ""
 }
 
+// siteSeedFor picks the most specific matching seed so overlapping targets
+// have deterministic first-redirect budgets. Caller holds mu.
+func (s *Session) siteSeedFor(host string) string {
+	if s.seeds[host] {
+		return host
+	}
+	var best string
+	for seed := range s.seeds {
+		if len(seed) > len(best) && withinSite(host, seed) {
+			best = seed
+		}
+	}
+	return best
+}
+
 // dnsInScope: seed sites and their subdomains, plus names learned from
 // earlier answers (MX, CNAME, NS and SRV targets).
 func (s *Session) dnsInScope(name string) bool {
-	if s.dnsNames[name] {
-		return true
-	}
-	for seed := range s.seeds {
-		if withinSite(name, seed) {
-			return true
-		}
-	}
-	return false
+	return s.dnsNames[name] || s.siteSeedFor(name) != ""
 }
 
 // take charges one request against MaxRequests.

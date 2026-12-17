@@ -50,10 +50,7 @@ func (s *Session) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contrac
 	}
 	res.Domain, ev.Name = domain, domain
 	s.mu.Lock()
-	inScope := false
-	for seed := range s.seeds {
-		inScope = inScope || withinSite(domain, seed)
-	}
+	inScope := s.siteSeedFor(domain) != ""
 	s.mu.Unlock()
 	if !inScope {
 		return res, s.refuse(contracts.ErrScope, ev, "mail domain outside this command's targets")

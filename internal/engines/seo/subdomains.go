@@ -11,6 +11,7 @@ import (
 	"time"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 const subdomainSourceTimeout = 15 * time.Second
@@ -20,6 +21,9 @@ func subdomainHost(in c.Input) (string, error) {
 	host = strings.TrimPrefix(host, "*.")
 	if !c.ValidFixedOrigin("https://"+host) || strings.HasPrefix(host, "*.") {
 		return "", c.UsageError("expected a domain")
+	}
+	if textx.IsPublicSuffix(strings.TrimPrefix(host, "www.")) {
+		return "", c.UsageError("expected a domain, not a public or shared suffix")
 	}
 	return host, nil
 }

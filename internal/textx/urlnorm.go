@@ -88,39 +88,58 @@ var sharedSuffix = func() map[string]bool {
 		github.io gitlab.io pages.dev vercel.app netlify.app herokuapp.com
 		appspot.com cloudfront.net s3.amazonaws.com azurewebsites.net
 		web.app firebaseapp.com fly.dev onrender.com workers.dev
-		readthedocs.io substack.com medium.com
+		readthedocs.io substack.com medium.com blogspot.com myshopify.com
+		webflow.io r2.dev trycloudflare.com deno.dev azurestaticapps.net
+		elasticbeanstalk.com githubusercontent.com amazonaws.com
 	`) {
 		m[suffix] = true
 	}
 	return m
 }()
 
-// Site returns the registrable domain or tenant of a host. An address is
-// its own site. Neither a suffix nor its www alias can define a site.
-func Site(host string) string {
+// IsPublicSuffix rejects single labels and known shared namespaces. The
+// list is only a denylist: a missing entry never widens a seed's scope.
+func IsPublicSuffix(host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if strings.Contains(host, ":") || strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == "" {
-		return host
-	}
-	if sharedSuffix[host] {
-		return ""
-	}
-	for {
-		label, rest, ok := strings.Cut(host, ".")
-		if !ok || label == "" || rest == "" {
-			return ""
-		}
-		if sharedSuffix[rest] || !strings.Contains(rest, ".") {
-			if label == "www" {
-				return ""
-			}
-			return host
-		}
-		host = rest
-	}
+	return !strings.Contains(host, ".") || sharedSuffix[host]
 }
 
+func hasEmptyLabel(host string) bool {
+	return strings.HasPrefix(host, ".") || strings.Contains(host, "..") || strings.HasSuffix(host, ".")
+}
+
+func address(host string) bool {
+	return strings.Contains(host, ":") || strings.Count(host, ".") == 3 && strings.Trim(host, "0123456789.") == ""
+}
+
+// Site normalizes a seed, dropping only its leading www label. Neither
+// a public suffix nor its www alias can define a site.
+func Site(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if address(host) {
+		return host
+	}
+	host = strings.TrimPrefix(host, "www.")
+	if IsPublicSuffix(host) || hasEmptyLabel(host) {
+		return ""
+	}
+	return host
+}
+
+// WithinSite matches a normalized host against an already normalized seed.
+// Do not strip www again: www.www.example.com seeds www.example.com only.
+func WithinSite(host, seed string) bool {
+	if address(seed) {
+		return host == seed
+	}
+	if IsPublicSuffix(seed) || hasEmptyLabel(host) {
+		return false
+	}
+	return host == seed || strings.HasSuffix(host, "."+seed)
+}
+
+// SameSite is directional: the host must be the seed or a descendant.
 func SameSite(host, seed string) bool {
-	s := Site(seed)
-	return s != "" && Site(host) == s
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return WithinSite(host, Site(seed))
 }

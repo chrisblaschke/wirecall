@@ -1,9 +1,11 @@
 package company
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/nettest"
@@ -88,6 +90,24 @@ func TestAshbyCompensation(t *testing.T) {
 	}
 }
 
+func TestCareerTimeoutWarnsOnSuccessfulFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := nettest.New().AddJSON(boardURL("ashby", "example"), `{"jobs":[{"title":"Design","jobUrl":"https://example.org/job"}]}`)
+		f.OnFetch = func(ctx context.Context, req c.HTTPRequest) (*c.HTTPResponse, error) {
+			if req.URL == "https://example.com/careers" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return nil, nil
+		}
+		in := c.Input{Args: map[string]any{"company": "example.com"}, Sources: []string{"ashby"}}
+		r := (Engine{Kind: "jobs"}).Run(t.Context(), in, f.Env())
+		if !r.OK || r.Count != 1 || !r.Partial || !strings.Contains(strings.Join(r.Warnings, " "), "careers page detection timed out") {
+			t.Fatalf("expected fallback job with a timeout warning, got %+v", r)
+		}
+	})
+}
+
 func TestCareerDetection(t *testing.T) {
 	f := nettest.New().AddHTML("https://example.com/careers", `<a href="https://jobs.ashbyhq.com/Acme">Roles</a><a href="https://jobs.lever.co.evil.org/no">no</a>`).
 		AddJSON(ashby+"/posting-api/job-board/Acme?includeCompensation=true", `{"jobs":[{"title":"Design","jobUrl":"https://example.com/job"}]}`)
@@ -124,6 +144,38 @@ func TestPardotAndWorkspaceLabels(t *testing.T) {
 	}
 	if !slices.Contains(names, "Google Workspace") || !slices.Contains(names, "Salesforce Account Engagement (Pardot)") {
 		t.Fatal(names)
+	}
+}
+
+func TestTechAssetPathsAreSiteBound(t *testing.T) {
+	const target = "https://shop.example.com/"
+	for _, tc := range []struct {
+		name, html, want string
+	}{
+		{"third party", `<script src="https://partner.test/wp-content/plugin.js"></script>
+			<link rel="stylesheet" href="//cdn.example.com/_next/static/style.css">
+			<iframe src="https://partner.s3.amazonaws.com/widget"></iframe>`, ""},
+		{"external base", `<base href="https://partner.test/"><script src="/wp-includes/app.js"></script>`, ""},
+		{"same site", `<script src="/wp-includes/app.js"></script>
+			<link rel="stylesheet" href="//cdn.shop.example.com/_next/static/style.css">`, "Next.js,WordPress"},
+		{"turbo", `<form data-turbo="true"></form>`, "Hotwire Turbo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := nettest.New().AddHTML(target, tc.html)
+			r := run(t, f, "tech", map[string]any{"url": target, "pages": 1})
+			var names []string
+			for _, item := range r.Items {
+				sig := item.(c.TechSignal)
+				if sig.Name == "Hotwire Turbo" && sig.Category != "framework" {
+					t.Errorf("unexpected Turbo category %q", sig.Category)
+				}
+				names = append(names, sig.Name)
+			}
+			slices.Sort(names)
+			if got := strings.Join(names, ","); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

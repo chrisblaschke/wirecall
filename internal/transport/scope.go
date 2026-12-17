@@ -91,7 +91,7 @@ func anyOrigin(patterns []string, t target) bool {
 
 func site(host string) string { return textx.Site(host) }
 
-func withinSite(host, seed string) bool { return textx.SameSite(host, seed) }
+func withinSite(host, seed string) bool { return textx.WithinSite(host, seed) }
 
 // seedHost extracts a host from a Target argument value. It is tolerant:
 // URLs give their host, anything with '@' gives the domain after the last
