@@ -12,11 +12,18 @@ import (
 // IndexQuery respects --no-index and explicit source selections even when
 // an embedding application supplies a searcher unconditionally.
 func IndexQuery(ctx context.Context, in c.Input, env c.Env, q string, n int) ([]c.SearchHit, error) {
+	rep, err := IndexQueryReport(ctx, in, env, q, n)
+	return rep.Hits, err
+}
+
+// IndexQueryReport runs IndexQuery and returns per-engine SourceStatus and
+// warning details alongside hits.
+func IndexQueryReport(ctx context.Context, in c.Input, env c.Env, q string, n int) (c.SearchReport, error) {
 	engines, ok := indexSources(in, env)
 	if !ok {
-		return nil, nil
+		return c.SearchReport{}, nil
 	}
-	return env.Search.Search(ctx, c.SearchQuery{Query: q, Limit: n, Engines: engines})
+	return env.Search.SearchDetailed(ctx, c.SearchQuery{Query: q, Limit: n, Engines: engines})
 }
 
 func indexSources(in c.Input, env c.Env) ([]string, bool) {
@@ -81,14 +88,14 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 			}
 		}
 	}
-	var hits []c.SearchHit
+	var searchRep c.SearchReport
 	var wikiErr, indexErr error
 	var wg sync.WaitGroup
 	engines, useIndex := indexSources(in, env)
 	useWiki := kind != "posts" && in.UseSource(Wikidata)
 	if useIndex {
 		wg.Go(func() {
-			hits, indexErr = env.Search.Search(ctx, c.SearchQuery{Query: q, Limit: max(10, in.Limit), Engines: engines})
+			searchRep, indexErr = env.Search.SearchDetailed(ctx, c.SearchQuery{Query: q, Limit: max(10, in.Limit), Engines: engines})
 		})
 	}
 	if useWiki {
@@ -112,10 +119,12 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 		})
 	}
 	wg.Wait()
-	for _, err := range []error{wikiErr, indexErr} {
-		if err != nil {
-			r.Warn(err.Error(), true)
-		}
+	searchRep.Record(r)
+	if wikiErr != nil {
+		r.Warn(wikiErr.Error(), true)
+	}
+	if indexErr != nil && len(searchRep.Warnings) == 0 {
+		r.Warn(indexErr.Error(), true)
 	}
 	if (!useWiki || wikiErr != nil) && (!useIndex || indexErr != nil) {
 		a.failure = cmp.Or(wikiErr, indexErr)
@@ -124,7 +133,7 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 		}
 	}
 	seen := map[string]bool{}
-	for _, h := range hits {
+	for _, h := range searchRep.Hits {
 		if linkedURL(h.URL) == nil {
 			continue
 		}
@@ -219,76 +228,119 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 	return "", c.Company{}
 }
 
+func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, r *c.EngineResult) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	src, path, group := Profile, "in", "people"
+	u := canonical(target, path)
+	var resolved c.Company
+	if kind == "company" {
+		src, path, group = company, "company", "companies"
+		u, resolved = resolve(ctx, in, env, target, r)
+	}
+	var err error
+	if u != "" && in.UseSource(src) {
+		doc, e := fetch(ctx, env.Net, src.ID, u)
+		err = e
+		if err == nil {
+			if kind == "profile" {
+				p := parseProfile(doc, u)
+				if p.Name != "" {
+					r.Add(p)
+					return nil
+				}
+			} else {
+				org := parseCompany(doc, u)
+				if org.Name != "" {
+					if resolved.LinkedInURL == org.LinkedInURL {
+						org.URL = cmp.Or(org.URL, resolved.URL)
+						org.Domain = cmp.Or(org.Domain, resolved.Domain)
+						org.WikidataID = resolved.WikidataID
+						org.Evidence = append(org.Evidence, resolved.Evidence...)
+					}
+					r.Add(org)
+					return nil
+				}
+			}
+			err = c.NotFoundError("no public profile fields found")
+		}
+	} else {
+		err = c.NotFoundError("no direct LinkedIn page resolved or selected")
+	}
+	r.Warn(err.Error(), true)
+	if !in.Bool("no-fallback", false) && c.ErrorFrom(err).ExitCode != c.ExitPolicy {
+		query := target
+		if u != "" {
+			query = strings.TrimPrefix(u, origin+"/"+path+"/")
+		}
+		a := references(ctx, in, env, group, query, u, r)
+		if len(a.people) > 0 {
+			r.Add(a.people[0])
+			return nil
+		}
+		if resolved.LinkedInURL != "" {
+			if len(a.companies) > 0 {
+				hit := a.companies[0]
+				resolved.Name = cmp.Or(resolved.Name, hit.Name)
+				resolved.Description = cmp.Or(resolved.Description, hit.Description)
+				resolved.Evidence = append(resolved.Evidence, hit.Evidence...)
+			}
+			r.Add(resolved)
+			return nil
+		}
+		if len(a.companies) > 0 && (u != "" || strings.EqualFold(a.companies[0].Name, target)) {
+			r.Add(a.companies[0])
+			return nil
+		}
+	}
+	return err
+}
+
 func lookup(ctx context.Context, in c.Input, env c.Env, kind string, r *c.EngineResult) {
+	targets := in.List("target")
+	if len(targets) <= 1 {
+		var failed error
+		for _, target := range targets {
+			if err := lookupOne(ctx, in, env, kind, target, r); err != nil {
+				failed = err
+			}
+		}
+		if r.Count == 0 && failed != nil {
+			r.Fail(failed)
+		}
+		return
+	}
+	subs := make([]c.EngineResult, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for i, target := range targets {
+		subs[i] = c.NewResult(r.Command)
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			errs[i] = lookupOne(ctx, in, env, kind, target, &subs[i])
+		})
+	}
+	wg.Wait()
 	var failed error
-	for _, target := range in.List("target") {
-		if ctx.Err() != nil {
-			failed = ctx.Err()
-			break
+	for i := range subs {
+		for _, item := range subs[i].Items {
+			r.Add(item)
 		}
-		src, path, group := Profile, "in", "people"
-		u := canonical(target, path)
-		var resolved c.Company
-		if kind == "company" {
-			src, path, group = company, "company", "companies"
-			u, resolved = resolve(ctx, in, env, target, r)
+		for _, s := range subs[i].Sources {
+			r.Source(s)
 		}
-		var err error
-		if u != "" && in.UseSource(src) {
-			doc, e := fetch(ctx, env.Net, src.ID, u)
-			err = e
-			if err == nil {
-				if kind == "profile" {
-					p := parseProfile(doc, u)
-					if p.Name != "" {
-						r.Add(p)
-						continue
-					}
-				} else {
-					org := parseCompany(doc, u)
-					if org.Name != "" {
-						if resolved.LinkedInURL == org.LinkedInURL {
-							org.URL = cmp.Or(org.URL, resolved.URL)
-							org.Domain = cmp.Or(org.Domain, resolved.Domain)
-							org.WikidataID = resolved.WikidataID
-							org.Evidence = append(org.Evidence, resolved.Evidence...)
-						}
-						r.Add(org)
-						continue
-					}
-				}
-				err = c.NotFoundError("no public profile fields found")
-			}
-		} else {
-			err = c.NotFoundError("no direct LinkedIn page resolved or selected")
+		for _, w := range subs[i].Warnings {
+			r.Warn(w, subs[i].Partial)
 		}
-		r.Warn(err.Error(), true)
-		if !in.Bool("no-fallback", false) && c.ErrorFrom(err).ExitCode != c.ExitPolicy {
-			query := target
-			if u != "" {
-				query = strings.TrimPrefix(u, origin+"/"+path+"/")
-			}
-			a := references(ctx, in, env, group, query, u, r)
-			if len(a.people) > 0 {
-				r.Add(a.people[0])
-				continue
-			}
-			if resolved.LinkedInURL != "" {
-				if len(a.companies) > 0 {
-					hit := a.companies[0]
-					resolved.Name = cmp.Or(resolved.Name, hit.Name)
-					resolved.Description = cmp.Or(resolved.Description, hit.Description)
-					resolved.Evidence = append(resolved.Evidence, hit.Evidence...)
-				}
-				r.Add(resolved)
-				continue
-			}
-			if len(a.companies) > 0 && (u != "" || strings.EqualFold(a.companies[0].Name, target)) {
-				r.Add(a.companies[0])
-				continue
-			}
+		if subs[i].Partial {
+			r.Partial = true
 		}
-		failed = err
+		if errs[i] != nil {
+			failed = errs[i]
+		}
 	}
 	if r.Count == 0 && failed != nil {
 		r.Fail(failed)

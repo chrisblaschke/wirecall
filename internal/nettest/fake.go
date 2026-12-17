@@ -29,14 +29,16 @@ type Fake struct {
 	http   map[string]httpFixture // "METHOD URL"
 	dns    map[string]dnsFixture  // "TYPE name"
 	smtp   map[string]smtpFixture // domain
-	search map[string][]contracts.SearchHit
-	calls  []Call
+	search        map[string][]contracts.SearchHit
+	searchReports map[string]contracts.SearchReport
+	calls         []Call
 
 	// Optional hooks. Return (nil, nil) to fall through to fixtures.
-	OnFetch   func(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error)
-	OnResolve func(ctx context.Context, q contracts.DNSQuery) (*contracts.DNSAnswer, error)
-	OnProbe   func(ctx context.Context, p contracts.SMTPProbe) (*contracts.SMTPResult, error)
-	OnSearch  func(ctx context.Context, q contracts.SearchQuery) ([]contracts.SearchHit, error)
+	OnFetch          func(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error)
+	OnResolve        func(ctx context.Context, q contracts.DNSQuery) (*contracts.DNSAnswer, error)
+	OnProbe          func(ctx context.Context, p contracts.SMTPProbe) (*contracts.SMTPResult, error)
+	OnSearch         func(ctx context.Context, q contracts.SearchQuery) ([]contracts.SearchHit, error)
+	OnSearchDetailed func(ctx context.Context, q contracts.SearchQuery) (*contracts.SearchReport, error)
 }
 
 type httpFixture struct {
@@ -63,7 +65,13 @@ type Call struct {
 
 // New returns an empty Fake.
 func New() *Fake {
-	return &Fake{http: map[string]httpFixture{}, dns: map[string]dnsFixture{}, smtp: map[string]smtpFixture{}, search: map[string][]contracts.SearchHit{}}
+	return &Fake{
+		http:          map[string]httpFixture{},
+		dns:           map[string]dnsFixture{},
+		smtp:          map[string]smtpFixture{},
+		search:        map[string][]contracts.SearchHit{},
+		searchReports: map[string]contracts.SearchReport{},
+	}
 }
 
 // Env returns a contracts.Env whose Net and Search are this Fake.
@@ -189,6 +197,26 @@ func (f *Fake) AddSearch(query string, hits ...contracts.SearchHit) *Fake {
 	return f
 }
 
+// AddSearchReport registers hits along with per-engine source statuses and
+// warnings for an exact query string.
+func (f *Fake) AddSearchReport(query string, rep contracts.SearchReport) *Fake {
+	cp := contracts.SearchReport{
+		Hits:     slices.Clone(rep.Hits),
+		Sources:  slices.Clone(rep.Sources),
+		Warnings: slices.Clone(rep.Warnings),
+	}
+	for i := range cp.Hits {
+		if cp.Hits[i].Rank == 0 {
+			cp.Hits[i].Rank = i + 1
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.searchReports[query] = cp
+	f.search[query] = cp.Hits
+	return f
+}
+
 func (f *Fake) record(c Call) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -300,23 +328,49 @@ func (f *Fake) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contracts.
 // Search serves hits by exact query; unknown queries return no hits. Limit
 // truncates.
 func (f *Fake) Search(ctx context.Context, q contracts.SearchQuery) ([]contracts.SearchHit, error) {
+	rep, err := f.SearchDetailed(ctx, q)
+	return rep.Hits, err
+}
+
+// SearchDetailed serves hits plus per-engine source statuses and warnings.
+func (f *Fake) SearchDetailed(ctx context.Context, q contracts.SearchQuery) (contracts.SearchReport, error) {
 	cp := q
 	f.record(Call{Kind: "search", Search: &cp})
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return contracts.SearchReport{}, err
+	}
+	if f.OnSearchDetailed != nil {
+		if rep, err := f.OnSearchDetailed(ctx, q); rep != nil || err != nil {
+			if rep == nil {
+				return contracts.SearchReport{}, err
+			}
+			return *rep, err
+		}
 	}
 	if f.OnSearch != nil {
 		if hits, err := f.OnSearch(ctx, q); hits != nil || err != nil {
-			return hits, err
+			return contracts.SearchReport{Hits: hits}, err
 		}
 	}
 	f.mu.Lock()
-	hits := slices.Clone(f.search[q.Query])
+	rep, hasReport := f.searchReports[q.Query]
+	var hits []contracts.SearchHit
+	if hasReport {
+		rep = contracts.SearchReport{
+			Hits:     slices.Clone(rep.Hits),
+			Sources:  slices.Clone(rep.Sources),
+			Warnings: slices.Clone(rep.Warnings),
+		}
+		hits = rep.Hits
+	} else {
+		hits = slices.Clone(f.search[q.Query])
+	}
 	f.mu.Unlock()
 	if q.Limit > 0 && len(hits) > q.Limit {
 		hits = hits[:q.Limit]
 	}
-	return hits, nil
+	rep.Hits = hits
+	return rep, nil
 }
 
 // Calls returns a copy of every recorded call in order.

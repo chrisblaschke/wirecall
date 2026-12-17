@@ -149,9 +149,10 @@ func (e engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 			}
 		}
 		q := c.SearchQuery{Query: "site:" + site + " " + in.String("query"), Engines: engines, TimeRange: in.String("time"), Limit: in.Limit}
-		hits, searchErr := env.Search.Search(ctx, q)
+		rep, searchErr := env.Search.SearchDetailed(ctx, q)
+		rep.Record(&r)
 		err = searchErr
-		for _, h := range hits {
+		for _, h := range rep.Hits {
 			u, parseErr := url.Parse(h.URL)
 			if parseErr != nil || !(u.Hostname() == "reddit.com" || strings.HasSuffix(u.Hostname(), ".reddit.com")) {
 				continue
@@ -164,6 +165,9 @@ func (e engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 				Channel: in.String("sub"), PublishedAt: h.Published,
 				Evidence: []c.Evidence{{Field: "url", URL: h.URL, Source: "index." + h.Engine, Method: c.MethodIndexSnippet}},
 			})
+		}
+		if err != nil && len(posts) > 0 && len(rep.Warnings) > 0 {
+			err = nil
 		}
 	}
 	if err != nil {

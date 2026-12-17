@@ -194,3 +194,31 @@ func TestGravatar(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestFindSurfacesPartialIndexWarnings(t *testing.T) {
+	f := nettest.New().AddSearchReport("site:linkedin.com/in Satya Nadella", c.SearchReport{
+		Hits: []c.SearchHit{{Title: "Satya Nadella - CEO | LinkedIn", URL: linkedin + "/in/satyanadella", Engine: "bing"}},
+		Sources: []c.SourceStatus{
+			{ID: "index.bing", Status: c.SourceOK, Items: 1},
+			{ID: "index.ddg", Status: c.SourceBlocked, Reason: "challenge: challenge_required (HTTP 403)"},
+		},
+		Warnings: []string{"index.ddg: challenge: challenge_required (HTTP 403)"},
+	})
+	in := c.Input{Args: map[string]any{"query": "Satya Nadella"}, Sources: []string{"index.bing", "index.ddg"}}
+	r := (Engine{Kind: "find"}).Run(t.Context(), in, f.Env())
+	if !r.OK || !r.Partial || r.Count != 1 {
+		t.Fatalf("expected partial ok result, got %+v", r)
+	}
+	var sawBing, sawDDG bool
+	for _, s := range r.Sources {
+		if s.ID == "index.bing" && s.Status == c.SourceOK {
+			sawBing = true
+		}
+		if s.ID == "index.ddg" && s.Status == c.SourceBlocked {
+			sawDDG = true
+		}
+	}
+	if !sawBing || !sawDDG || len(r.Warnings) == 0 || !strings.Contains(r.Warnings[0], "index.ddg") {
+		t.Fatalf("expected per-engine sources and ddg warning, got sources=%+v warnings=%+v", r.Sources, r.Warnings)
+	}
+}

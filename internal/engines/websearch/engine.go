@@ -99,7 +99,10 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 			}
 		}
 	} else {
-		hits, err = searcher.Search(ctx, q)
+		var rep contracts.SearchReport
+		rep, err = searcher.SearchDetailed(ctx, q)
+		hits = rep.Hits
+		rep.Record(&res)
 	}
 	if err != nil {
 		res.Fail(err)

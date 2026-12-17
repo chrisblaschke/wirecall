@@ -61,6 +61,27 @@ func TestRedditWarning(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestRedditSurfacesPartialIndexWarnings(t *testing.T) {
+	f := nettest.New().AddSearchReport("site:reddit.com/r/golang sqlite", c.SearchReport{
+		Hits: []c.SearchHit{{Title: "SQLite in Go", URL: "https://www.reddit.com/r/golang/comments/1", Engine: "bing"}},
+		Sources: []c.SourceStatus{
+			{ID: "index.bing", Status: c.SourceOK, Items: 1},
+			{ID: "index.ddg", Status: c.SourceBlocked, Reason: "challenge: challenge_required (HTTP 403)"},
+		},
+		Warnings: []string{"index.ddg: challenge: challenge_required (HTTP 403)"},
+	})
+	r := run(t, f, "reddit", map[string]any{"query": "sqlite", "sub": "golang"})
+	if !r.OK || !r.Partial || r.Count != 1 {
+		t.Fatalf("expected partial ok result, got %+v", r)
+	}
+	if len(r.Sources) != 2 || r.Sources[1].ID != "index.ddg" || r.Sources[1].Status != c.SourceBlocked {
+		t.Fatalf("expected per-engine sources, got %+v", r.Sources)
+	}
+	if !slices.Contains(r.Warnings, "index.ddg: challenge: challenge_required (HTTP 403)") {
+		t.Fatalf("expected ddg warning in %+v", r.Warnings)
+	}
+}
 func TestHNAndBluesky(t *testing.T) {
 	f := nettest.New().AddJSON(algolia+"/api/v1/search_by_date?query=Who+is+hiring&tags=story%2Cauthor_whoishiring", `{"hits":[{"objectID":"123","title":"Ask HN: Who is hiring? (December)"}]}`).
 		AddJSON(algolia+"/api/v1/search?hitsPerPage=20&query=sqlite&tags=comment%2Cstory_123", `{"hits":[{"objectID":"5","comment_text":"<p>SQLite role</p>","author":"acme"}]}`)

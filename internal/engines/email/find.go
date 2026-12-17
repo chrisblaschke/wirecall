@@ -197,11 +197,15 @@ func find(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 	items := candidates(in)
 	pages := make([]page, len(paths)+1)
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 6)
 	for i, path := range paths {
 		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			pages[i] = scan(ctx, env.Net, "https://"+domain(in)+path, strings.TrimSpace(in.String("name")))
 		})
 	}
+	var searchRep c.SearchReport
 	if env.Search != nil && !in.NoIndex {
 		var engines []string
 		for _, id := range in.Sources {
@@ -211,10 +215,13 @@ func find(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 		}
 		if len(in.Sources) == 0 || len(engines) > 0 {
 			wg.Go(func() {
-				hits, err := env.Search.Search(ctx, c.SearchQuery{Query: `"@` + domain(in) + `"`, Limit: 20, Engines: engines})
+				rep, err := env.Search.SearchDetailed(ctx, c.SearchQuery{Query: `"@` + domain(in) + `"`, Limit: 20, Engines: engines})
+				searchRep = rep
 				p := &pages[len(paths)]
-				p.err = err
-				for _, h := range hits {
+				if err != nil && len(rep.Warnings) == 0 {
+					p.err = err
+				}
+				for _, h := range rep.Hits {
 					if h.URL != "" {
 						p.pubs = append(p.pubs, publication{h.URL, "index." + h.Engine, c.MethodIndexSnippet, h.Title + " " + h.Snippet})
 					}
@@ -226,10 +233,15 @@ func find(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 	errs := make([]error, len(items))
 	if in.UseSource(key) && !in.Bool("no-pgp", false) {
 		for i, item := range items {
-			wg.Go(func() { keys[i], errs[i] = checkProof(ctx, env.Net, key, item.Email) })
+			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				keys[i], errs[i] = checkProof(ctx, env.Net, key, item.Email)
+			})
 		}
 	}
 	wg.Wait()
+	searchRep.Record(r)
 	for _, p := range pages {
 		if p.err != nil {
 			r.Warn(p.err.Error(), true)

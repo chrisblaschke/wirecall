@@ -28,6 +28,18 @@ func (s *Searcher) Search(ctx context.Context, q contracts.SearchQuery) ([]contr
 	return hits, err
 }
 
+func (s *Searcher) SearchDetailed(ctx context.Context, q contracts.SearchQuery) (contracts.SearchReport, error) {
+	hits, rows, err := s.search(ctx, q)
+	rep := contracts.SearchReport{Hits: hits}
+	for _, row := range rows {
+		rep.Sources = append(rep.Sources, row.status)
+		if row.err != nil {
+			rep.Warnings = append(rep.Warnings, row.status.ID+": "+row.err.Error())
+		}
+	}
+	return rep, err
+}
+
 type sourceResult struct {
 	hits   []contracts.SearchHit
 	status contracts.SourceStatus

@@ -103,31 +103,31 @@ func discover(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult, kno
 	}
 	var tasks []lookup
 	if in.UseSource(wd) && n != "" {
-		tasks = append(tasks, lookup{wd.ID, func() ([]c.Person, error) { a, _, err := li.Wiki(ctx, env.Net, n, false, false); return a, err }})
+		tasks = append(tasks, lookup{src: wd.ID, run: func() ([]c.Person, error) { a, _, err := li.Wiki(ctx, env.Net, n, false, false); return a, err }})
 	}
 	if in.UseSource(gh) && knownGitHub == "" {
-		tasks = append(tasks, lookup{gh.ID, func() ([]c.Person, error) { return searchGitHub(ctx, env.Net, in) }})
+		tasks = append(tasks, lookup{src: gh.ID, run: func() ([]c.Person, error) { return searchGitHub(ctx, env.Net, in) }})
 	}
 	for _, src := range []c.SourceSpec{oa, oc} {
 		if n != "" && in.UseSource(src) {
-			tasks = append(tasks, lookup{src.ID, func() ([]c.Person, error) { return researchers(ctx, env.Net, src.ID, n) }})
+			tasks = append(tasks, lookup{src: src.ID, run: func() ([]c.Person, error) { return researchers(ctx, env.Net, src.ID, n) }})
 		}
 	}
 	if !in.NoIndex && env.Search != nil {
-		tasks = append(tasks, lookup{"index", func() ([]c.Person, error) {
-			hits, err := li.IndexQuery(ctx, in, env, "site:linkedin.com/in "+q, 20)
+		tasks = append(tasks, lookup{src: "index", report: func() ([]c.Person, c.SearchReport, error) {
+			rep, err := li.IndexQueryReport(ctx, in, env, "site:linkedin.com/in "+q, 20)
 			var out []c.Person
-			for _, h := range hits {
+			for _, h := range rep.Hits {
 				if p := li.PersonFromHit(h); p.LinkedInURL != "" {
 					out = append(out, p)
 				}
 			}
-			return out, err
+			return out, rep, err
 		}})
 	}
 	if d := in.String("domain"); d != "" {
 		for _, path := range []string{"/team", "/about"} {
-			tasks = append(tasks, lookup{"directed", func() ([]c.Person, error) {
+			tasks = append(tasks, lookup{src: "directed", run: func() ([]c.Person, error) {
 				return site(ctx, env.Net, "directed", "https://"+strings.ToLower(d)+path, true)
 			}})
 		}
@@ -347,12 +347,15 @@ func searchGitHub(ctx context.Context, net c.Net, in c.Input) ([]c.Person, error
 	users := data.Items[:min(len(data.Items), 5)]
 	out := make([]c.Person, len(users))
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
 	errs := make([]error, len(users))
 	for i, v := range users {
 		if !userRE.MatchString(v.Login) {
 			continue
 		}
 		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			out[i] = v.person(u)
 			if v.Name == "" {
 				p, err := account(ctx, net, v.Login)

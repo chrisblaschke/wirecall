@@ -236,3 +236,28 @@ func TestJobsAndDetails(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestSearchSurfacesPartialIndexWarnings(t *testing.T) {
+	f := nettest.New().AddSearchReport("site:linkedin.com/in Ada Lovelace", c.SearchReport{
+		Hits: []c.SearchHit{{Title: "Ada Lovelace - Engineer | LinkedIn", URL: origin + "/in/adalovelace", Engine: "bing"}},
+		Sources: []c.SourceStatus{
+			{ID: "index.bing", Status: c.SourceOK, Items: 1},
+			{ID: "index.ddg", Status: c.SourceBlocked, Reason: "challenge: challenge_required (HTTP 403)"},
+		},
+		Warnings: []string{"index.ddg: challenge: challenge_required (HTTP 403)"},
+	})
+	r := (Engine{Kind: "search"}).Run(t.Context(), c.Input{
+		Args:    map[string]any{"query": "Ada Lovelace", "kind": "people"},
+		Sources: []string{"index.bing", "index.ddg"},
+		Limit:   5,
+	}, f.Env())
+	if !r.OK || !r.Partial || r.Count != 1 {
+		t.Fatalf("expected partial ok result, got %+v", r)
+	}
+	if len(r.Sources) != 2 || r.Sources[1].ID != "index.ddg" || r.Sources[1].Status != c.SourceBlocked {
+		t.Fatalf("missing per-engine source statuses: %+v", r.Sources)
+	}
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "index.ddg") {
+		t.Fatalf("missing ddg warning: %+v", r.Warnings)
+	}
+}

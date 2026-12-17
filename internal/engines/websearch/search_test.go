@@ -95,6 +95,10 @@ func TestBlockedIndexDoesNotEraseSuccessfulEmptySearch(t *testing.T) {
 	if err != nil || len(hits) != 0 {
 		t.Fatal(hits, err)
 	}
+	rep, err := s.SearchDetailed(t.Context(), contracts.SearchQuery{Query: "absent", Engines: []string{"bing", "ddg"}})
+	if err != nil || len(rep.Sources) != 2 || rep.Sources[0].Status != contracts.SourceEmpty || rep.Sources[1].Status != contracts.SourceBlocked || len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "index.ddg") {
+		t.Fatalf("expected partial search report, got %+v err=%v", rep, err)
+	}
 }
 
 func TestRefusals(t *testing.T) {

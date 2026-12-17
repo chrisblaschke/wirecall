@@ -193,15 +193,16 @@ func direct(ctx context.Context, in c.Input, env c.Env, kind, value string, r *c
 	var tasks []lookup
 	switch kind {
 	case "site":
-		tasks = append(tasks, lookup{"directed", func() ([]c.Person, error) { return site(ctx, env.Net, "directed", value, false) }})
+		tasks = append(tasks, lookup{src: "directed", run: func() ([]c.Person, error) { return site(ctx, env.Net, "directed", value, false) }})
 	case "email":
 		if in.UseSource(gv) {
-			tasks = append(tasks, lookup{gv.ID, func() ([]c.Person, error) { return gravatar(ctx, env.Net, value) }})
+			tasks = append(tasks, lookup{src: gv.ID, run: func() ([]c.Person, error) { return gravatar(ctx, env.Net, value) }})
 		}
 	case "linkedin":
 		sub := in
 		sub.Args = map[string]any{"target": []string{value}}
 		result := (li.Engine{Kind: "profile"}).Run(ctx, sub, env)
+		r.Sources = append(r.Sources, result.Sources...)
 		for _, warning := range result.Warnings {
 			r.Warn(warning, true)
 		}
@@ -214,7 +215,7 @@ func direct(ctx context.Context, in c.Input, env c.Env, kind, value string, r *c
 		}
 	case "github":
 		if in.UseSource(gh) {
-			tasks = append(tasks, lookup{gh.ID, func() ([]c.Person, error) {
+			tasks = append(tasks, lookup{src: gh.ID, run: func() ([]c.Person, error) {
 				p, err := account(ctx, env.Net, value)
 				if err != nil {
 					return nil, err
@@ -222,11 +223,11 @@ func direct(ctx context.Context, in c.Input, env c.Env, kind, value string, r *c
 				return []c.Person{p}, nil
 			}})
 			for _, kind := range []string{"events/public", "repos"} {
-				tasks = append(tasks, lookup{gh.ID, func() ([]c.Person, error) { return contributions(ctx, env.Net, value, kind) }})
+				tasks = append(tasks, lookup{src: gh.ID, run: func() ([]c.Person, error) { return contributions(ctx, env.Net, value, kind) }})
 			}
 		}
 		if in.UseSource(kb) {
-			tasks = append(tasks, lookup{kb.ID, func() ([]c.Person, error) { return proofs(ctx, env.Net, value) }})
+			tasks = append(tasks, lookup{src: kb.ID, run: func() ([]c.Person, error) { return proofs(ctx, env.Net, value) }})
 		}
 	}
 	var p c.Person
@@ -250,7 +251,7 @@ func enrich(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 	if deep(in) {
 		if kind != "site" {
 			if k, u := identify(p.Website); k == "site" {
-				pages := gather(r, []lookup{{"discovered", func() ([]c.Person, error) { return site(ctx, env.Net, "discovered", u, false) }}})
+				pages := gather(r, []lookup{{src: "discovered", run: func() ([]c.Person, error) { return site(ctx, env.Net, "discovered", u, false) }}})
 				for _, v := range pages {
 					li.MergePerson(&p, v)
 				}

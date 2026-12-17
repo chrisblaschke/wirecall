@@ -198,20 +198,40 @@ func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 }
 
 type lookup struct {
-	src string
-	run func() ([]c.Person, error)
+	src    string
+	run    func() ([]c.Person, error)
+	report func() ([]c.Person, c.SearchReport, error)
 }
 
 func gather(r *c.EngineResult, tasks []lookup) []c.Person {
 	samples := make([][]c.Person, len(tasks))
+	reports := make([]c.SearchReport, len(tasks))
 	errs := make([]error, len(tasks))
+	slots := make(chan struct{}, 6)
 	var wg sync.WaitGroup
 	for i, t := range tasks {
-		wg.Go(func() { samples[i], errs[i] = t.run() })
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if t.report != nil {
+				samples[i], reports[i], errs[i] = t.report()
+			} else {
+				samples[i], errs[i] = t.run()
+			}
+		})
 	}
 	wg.Wait()
 	var out []c.Person
 	for i, task := range tasks {
+		rep := reports[i]
+		if len(rep.Sources) > 0 || len(rep.Warnings) > 0 {
+			rep.Record(r)
+			if errs[i] != nil && len(rep.Warnings) == 0 {
+				r.Warn(fmt.Sprintf("%s: %v", task.src, errs[i]), true)
+			}
+			out = append(out, samples[i]...)
+			continue
+		}
 		n := len(samples[i])
 		status := c.SourceStatus{ID: task.src, Status: c.SourceOK, Items: n}
 		if n == 0 {

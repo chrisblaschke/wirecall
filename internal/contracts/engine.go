@@ -369,6 +369,29 @@ func (e Env) Time() time.Time {
 // Implemented over Net by internal/engines/websearch.
 type WebSearcher interface {
 	Search(ctx context.Context, q SearchQuery) ([]SearchHit, error)
+	SearchDetailed(ctx context.Context, q SearchQuery) (SearchReport, error)
+}
+
+// SearchReport pairs fused search hits with per-engine source statuses and
+// warnings so callers surface partial search-engine failures honestly.
+type SearchReport struct {
+	Hits     []SearchHit    `json:"hits,omitempty"`
+	Sources  []SourceStatus `json:"sources,omitempty"`
+	Warnings []string       `json:"warnings,omitempty"`
+}
+
+// Record appends per-engine source statuses and warnings to r, marking r
+// partial whenever any search engine failed or was blocked.
+func (sr SearchReport) Record(r *EngineResult) {
+	if r == nil {
+		return
+	}
+	for _, s := range sr.Sources {
+		r.Source(s)
+	}
+	for _, w := range sr.Warnings {
+		r.Warn(w, true)
+	}
 }
 
 // SearchQuery is one web search. Engines empty means the default set.
