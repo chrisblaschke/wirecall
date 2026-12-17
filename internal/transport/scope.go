@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 // target is a parsed, normalized request URL.
@@ -52,6 +53,9 @@ func parseTarget(raw string) (target, error) {
 		hostport = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	u.Host, u.Fragment, u.RawFragment = hostport, "", ""
+	if u.Path == "" {
+		u.Path = "/"
+	}
 	return target{u: u, host: host, port: port, origin: u.Scheme + "://" + hostport}, nil
 }
 
@@ -85,10 +89,9 @@ func anyOrigin(patterns []string, t target) bool {
 	return false
 }
 
-// site strips a leading "www." so example.com and www.example.com share scope.
-func site(host string) string { return strings.TrimPrefix(host, "www.") }
+func site(host string) string { return textx.Site(host) }
 
-func withinSite(host, s string) bool { return host == s || strings.HasSuffix(host, "."+s) }
+func withinSite(host, seed string) bool { return textx.SameSite(host, seed) }
 
 // seedHost extracts a host from a Target argument value. It is tolerant:
 // URLs give their host, anything with '@' gives the domain after the last

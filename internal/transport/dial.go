@@ -43,7 +43,7 @@ var (
 
 // acquire waits for a global slot, a per-host slot and the host's pacing
 // gap. These limits are process-wide so concurrent MCP calls share them.
-func acquire(ctx context.Context, host string) (release func(), err error) {
+func acquire(ctx context.Context, host string, local bool) (release func(), err error) {
 	hostMu.Lock()
 	h := hosts[host]
 	if h == nil {
@@ -74,6 +74,9 @@ func acquire(ctx context.Context, host string) (release func(), err error) {
 		return nil, ctx.Err()
 	}
 	release = func() { <-h.slots; <-globalSlots; leave() }
+	if local { // The configured loopback backend still uses both slot limits.
+		return release, nil
+	}
 	hostMu.Lock()
 	now := time.Now()
 	start := h.next
@@ -122,12 +125,12 @@ func (s *Session) ips(ctx context.Context, class, host string) ([]netip.Addr, er
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{ip}, nil
 	}
-	s.mu.Lock()
-	cached, ok := s.ipCache[host]
-	s.mu.Unlock()
-	if ok {
-		return cached, nil
-	}
+	return s.ipCache.do(ctx, s, host, func(ctx context.Context) ([]netip.Addr, error) {
+		return s.lookupIPs(ctx, class, host)
+	}, nil)
+}
+
+func (s *Session) lookupIPs(ctx context.Context, class, host string) ([]netip.Addr, error) {
 	start := time.Now()
 	var addrs []netip.Addr
 	var err error
@@ -144,9 +147,6 @@ func (s *Session) ips(ctx context.Context, class, host string) ([]netip.Addr, er
 	case err != nil:
 		return nil, &contracts.NetError{Kind: contracts.ErrUnreachable, Msg: "cannot resolve " + host}
 	}
-	s.mu.Lock()
-	s.ipCache[host] = addrs
-	s.mu.Unlock()
 	return addrs, nil
 }
 

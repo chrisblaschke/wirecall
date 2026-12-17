@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,14 +41,31 @@ func (s *Session) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.
 	if !ok {
 		return ans, s.refuse(contracts.ErrScope, ev, "DNS name outside this command's scope")
 	}
-	if q.DoH != "" {
-		return s.doh(ctx, q.DoH, name, qtype)
+	// Keep system and DoH providers distinct even for the same name/type.
+	q.Name, q.Type = name, qtype
+	result, err := s.dnsCache.do(ctx, s, q, func(ctx context.Context) (contracts.DNSAnswer, error) {
+		if q.DoH != "" {
+			return s.doh(ctx, q.DoH, q.Name, q.Type)
+		}
+		return s.resolveSystem(ctx, q)
+	}, nil)
+	if result.Name == "" {
+		return ans, err
 	}
+	result.Records = slices.Clone(result.Records)
+	result.MX = slices.Clone(result.MX)
+	result.SRV = slices.Clone(result.SRV)
+	return result, err
+}
+
+func (s *Session) resolveSystem(ctx context.Context, q contracts.DNSQuery) (contracts.DNSAnswer, error) {
+	ans := contracts.DNSAnswer{Name: q.Name, Type: q.Type}
+	ev := contracts.NetEvent{Kind: contracts.EventDNS, Class: contracts.ClassDirected, QType: q.Type, Name: q.Name}
 	if err := s.take(); err != nil {
 		return ans, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
 	}
 	start := time.Now()
-	err = s.query(ctx, &ans)
+	err := s.query(ctx, &ans)
 	ans.Ms, ans.Via = since(start), "system"
 	ev.Answers, ev.DurationMs = len(ans.Records)+len(ans.MX)+len(ans.SRV), ans.Ms
 	s.record(ev)
@@ -60,7 +78,7 @@ func (s *Session) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.
 		if ctx.Err() != nil || (errors.As(err, &dnsErr) && dnsErr.IsTimeout) {
 			kind = contracts.ErrTimeout
 		}
-		return ans, &contracts.NetError{Kind: kind, Msg: qtype + " lookup failed for " + name}
+		return ans, &contracts.NetError{Kind: kind, Msg: ans.Type + " lookup failed for " + ans.Name}
 	}
 	s.learn(ans)
 	return ans, nil
@@ -77,7 +95,11 @@ func (s *Session) query(ctx context.Context, ans *contracts.DNSAnswer) error {
 		}
 		return err
 	case "MX":
-		mx, err := r.LookupMX(ctx, name)
+		lookup := r.LookupMX
+		if s.lookupMX != nil {
+			lookup = s.lookupMX
+		}
+		mx, err := lookup(ctx, name)
 		for _, m := range mx {
 			host := m.Host
 			if host != "." { // "." is a null MX (RFC 7505): the domain takes no mail

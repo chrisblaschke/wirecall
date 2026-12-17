@@ -6,11 +6,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,89 +18,11 @@ import (
 	"github.com/chrisblaschke/wirecall/internal/contracts"
 )
 
-// flight shares one in-progress or completed GET within a session. It runs
-// on a context detached from any single caller and is canceled only when
-// every caller waiting on it has given up.
-type flight struct {
-	done    chan struct{}
-	resp    *contracts.HTTPResponse
-	err     error
-	waiters int
-	cancel  context.CancelFunc
-}
-
-// Fetch performs one request with redirects. Identical GETs from the same
-// source and class share a single network request; only successful
-// responses stay cached.
-func (s *Session) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
-	r.Method = strings.ToUpper(r.Method)
-	if r.Method == "" {
-		r.Method = http.MethodGet
-	}
-	if r.Method != http.MethodGet || len(r.Body) > 0 {
-		return s.fetch(ctx, r)
-	}
-	// Source and class decide credentials and redirect policy, so they are
-	// part of the key. Directed and discovered share "" here: neither class
-	// carries credentials and both are decided per session state in fetch.
-	class := ""
-	if t, err := parseTarget(r.URL); err == nil {
-		if rt, ok := s.staticRoute(t, r.Source); ok {
-			class = rt.class
-		}
-	}
-	key := strings.Join([]string{r.Source, class, r.URL, string(r.UA), r.Header["Accept"], r.Header["Accept-Language"], strconv.FormatInt(r.MaxBytes, 10)}, "\x00")
-	s.mu.Lock()
-	f, ok := s.flights[key]
-	if !ok {
-		fctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		f = &flight{done: make(chan struct{}), cancel: cancel}
-		s.flights[key] = f
-		go s.fly(fctx, key, f, r)
-	}
-	f.waiters++
-	s.mu.Unlock()
-	select {
-	case <-f.done:
-	case <-ctx.Done():
-		s.mu.Lock()
-		f.waiters--
-		select {
-		case <-f.done: // finished meanwhile: keep the cached result
-		default:
-			if f.waiters == 0 {
-				f.cancel()
-				if s.flights[key] == f {
-					delete(s.flights, key)
-				}
-			}
-		}
-		s.mu.Unlock()
-		return nil, &contracts.NetError{Kind: contracts.ErrTimeout, Msg: "request canceled"}
-	}
-	if f.resp == nil {
-		return nil, f.err
-	}
-	cp := *f.resp
-	return &cp, f.err
-}
-
-// fly runs one shared request. A panic becomes an error for every waiter
-// instead of killing the process from a goroutine no caller can recover.
-func (s *Session) fly(ctx context.Context, key string, f *flight, r contracts.HTTPRequest) {
-	defer func() {
-		if p := recover(); p != nil {
-			f.resp, f.err = nil, &contracts.NetError{Kind: contracts.ErrUnreachable, Msg: fmt.Sprintf("internal transport error: %v", p)}
-		}
-		f.cancel()
-		s.mu.Lock()
-		if f.err != nil && s.flights[key] == f {
-			delete(s.flights, key)
-		}
-		s.mu.Unlock()
-		close(f.done)
-	}()
-	f.resp, f.err = s.fetch(ctx, r)
+type httpKey struct {
+	method, url, class, source string
+	ua                         contracts.UAProfile
+	headers                    requestHeaders
+	limit                      int64
 }
 
 // route is the policy for one Fetch: its class, the origins a fixed source
@@ -110,10 +32,17 @@ type route struct {
 	origins  []string
 	maxHops  int
 	site     string // discovered: redirects stay on this site
+	seed     string // directed: the first actual flight may leave this seed
 	mayLeave bool
 }
 
-func (s *Session) fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
+// Fetch authorizes each caller before consulting the session cache. Only
+// bodyless GETs and HEADs with identical wire and redirect policies share.
+func (s *Session) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
+	r.Method = strings.ToUpper(r.Method)
+	if r.Method == "" {
+		r.Method = http.MethodGet
+	}
 	ev := contracts.NetEvent{Source: r.Source, Method: r.Method}
 	t, err := parseTarget(r.URL)
 	if err != nil {
@@ -134,10 +63,52 @@ func (s *Session) fetch(ctx context.Context, r contracts.HTTPRequest) (*contract
 	if r.MaxBytes > 0 {
 		limit = min(limit, r.MaxBytes)
 	}
+	headers := filterHeaders(r.Header)
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(r.Body) != 0 {
+		return s.fetch(ctx, r, t, rt, headers, limit)
+	}
+
+	// Only declared fixed sources have source-specific redirect allowlists
+	// or credentials. Other source labels just attribute the network trace.
+	key := httpKey{method: r.Method, url: t.u.String(), class: rt.class, ua: r.UA, headers: headers, limit: limit}
+	if _, named := s.fixed[r.Source]; named && rt.class == contracts.ClassFixed {
+		key.source = r.Source
+	}
+	resp, err := s.httpCache.do(ctx, s, key, func(ctx context.Context) (*contracts.HTTPResponse, error) {
+		return s.fetch(ctx, r, t, rt, headers, limit)
+	}, cacheable)
+	if resp == nil {
+		return nil, err
+	}
+	// Callers own their response, never the shared cache's mutable slices.
+	cp := *resp
+	cp.Body = slices.Clone(resp.Body)
+	cp.Header = http.Header(resp.Header).Clone()
+	cp.Redirects = slices.Clone(resp.Redirects)
+	if resp.TLS != nil {
+		info := *resp.TLS
+		info.DNSNames = slices.Clone(info.DNSNames)
+		cp.TLS = &info
+	}
+	return &cp, err
+}
+
+func cacheable(resp *contracts.HTTPResponse) bool {
+	return resp.Status >= 200 && resp.Status < 300 || resp.Status == http.StatusNotFound || resp.Status == http.StatusGone
+}
+
+func (s *Session) fetch(ctx context.Context, r contracts.HTTPRequest, t target, rt route, headers requestHeaders, limit int64) (*contracts.HTTPResponse, error) {
+	if rt.seed != "" {
+		s.mu.Lock()
+		rt.mayLeave = !s.chainUsed[rt.seed]
+		s.chainUsed[rt.seed] = true
+		s.mu.Unlock()
+	}
+	ev := contracts.NetEvent{Source: r.Source, Method: r.Method}
 	var redirects []string
 	method, body := r.Method, r.Body
 	for hop := 0; ; hop++ {
-		resp, err := s.do(ctx, rt.class, r, method, body, t, limit)
+		resp, err := s.do(ctx, rt.class, r, headers, method, body, t, limit)
 		if err != nil {
 			return resp, err
 		}
@@ -165,7 +136,7 @@ func (s *Session) fetch(ctx context.Context, r contracts.HTTPRequest) (*contract
 			return nil, s.refuse(contracts.ErrScope, ev, "redirect refused: "+err.Error())
 		}
 		redirects = append(redirects, t.u.String())
-		if resp.Status == 303 || ((resp.Status == 301 || resp.Status == 302) && method == http.MethodPost) {
+		if (resp.Status == 303 && method != http.MethodHead) || ((resp.Status == 301 || resp.Status == 302) && method == http.MethodPost) {
 			method, body = http.MethodGet, nil
 		}
 		t = nt
@@ -217,9 +188,7 @@ func (s *Session) classifyLocked(t target, r contracts.HTTPRequest) (route, stri
 		if !safeMethod {
 			return route{class: contracts.ClassDirected}, "directed requests are GET or HEAD only"
 		}
-		first := !s.chainUsed[seed]
-		s.chainUsed[seed] = true
-		return route{class: contracts.ClassDirected, maxHops: 5, mayLeave: first}, ""
+		return route{class: contracts.ClassDirected, maxHops: 5, seed: seed}, ""
 	}
 	key := t.u.String()
 	if okPort && safeMethod && (s.seen[key] || s.discovered(r.URL)) {
@@ -274,7 +243,7 @@ func (s *Session) followable(rt *route, t target) error {
 			return errors.New("left the target's site")
 		}
 		// The seed's own first redirect chain defines where the target lives,
-		// but never a whole TLD or a bare address.
+		// but never a public suffix or a bare address.
 		if !s.addSeed(t.host, true) {
 			return errors.New("redirect target cannot define scope")
 		}
@@ -283,7 +252,7 @@ func (s *Session) followable(rt *route, t target) error {
 }
 
 // do sends one hop and reads its body under the caps.
-func (s *Session) do(ctx context.Context, class string, r contracts.HTTPRequest, method string, body []byte, t target, limit int64) (*contracts.HTTPResponse, error) {
+func (s *Session) do(ctx context.Context, class string, r contracts.HTTPRequest, headers requestHeaders, method string, body []byte, t target, limit int64) (*contracts.HTTPResponse, error) {
 	ev := contracts.NetEvent{Kind: contracts.EventHTTP, Class: class, Source: r.Source, Method: method,
 		Origin: t.origin, Path: tracePath(t.u), Port: t.port, BytesSent: int64(len(body))}
 	s.mu.Lock()
@@ -295,7 +264,7 @@ func (s *Session) do(ctx context.Context, class string, r contracts.HTTPRequest,
 	if err := s.take(); err != nil {
 		return nil, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
 	}
-	release, err := acquire(ctx, t.host)
+	release, err := acquire(ctx, t.host, class == contracts.ClassLocal && s.local.Loopback)
 	if err != nil {
 		return nil, &contracts.NetError{Kind: contracts.ErrTimeout, Msg: "canceled waiting for " + t.origin}
 	}
@@ -316,7 +285,7 @@ func (s *Session) do(ctx context.Context, class string, r contracts.HTTPRequest,
 	if len(body) == 0 {
 		req.Body, req.ContentLength = http.NoBody, 0
 	}
-	if err := s.setHeaders(req.Header, r, class, t.origin); err != nil {
+	if err := s.setHeaders(req.Header, r, headers, class, t.origin); err != nil {
 		return nil, err
 	}
 	start := time.Now()

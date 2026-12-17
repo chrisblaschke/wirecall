@@ -52,7 +52,7 @@ func (s *Session) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contrac
 	s.mu.Lock()
 	inScope := false
 	for seed := range s.seeds {
-		inScope = inScope || withinSite(domain, site(seed))
+		inScope = inScope || withinSite(domain, seed)
 	}
 	s.mu.Unlock()
 	if !inScope {

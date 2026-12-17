@@ -10,7 +10,25 @@ import (
 
 // Engine headers outside this list are dropped. Referer, Cookie,
 // Authorization and User-Agent can never come from an engine.
-var allowedHeaders = []string{"Accept", "Accept-Language", "Content-Type"}
+var allowedHeaders = [...]string{"Accept", "Accept-Language", "Content-Type"}
+
+// Filter once before sharing a flight. The cache key and wire request must
+// agree even when engines use noncanonical header names or empty values.
+type requestHeaders [len(allowedHeaders)]struct {
+	value string
+	set   bool
+}
+
+func filterHeaders(raw map[string]string) (out requestHeaders) {
+	for k, v := range raw {
+		for i, name := range allowedHeaders {
+			if strings.EqualFold(k, name) && !strings.ContainsAny(v, "\r\n") {
+				out[i].value, out[i].set = v, true
+			}
+		}
+	}
+	return out
+}
 
 // User-Agent strings per profile. The browser string is a current desktop
 // Chrome; bump it with each release.
@@ -25,12 +43,10 @@ var (
 // fixed-class request whose named source declares that hop's exact origin,
 // so a redirect, a directed or discovered URL, or a source that merely
 // shares the session never carries them.
-func (s *Session) setHeaders(h http.Header, r contracts.HTTPRequest, class, origin string) error {
-	for k, v := range r.Header {
-		for _, name := range allowedHeaders {
-			if strings.EqualFold(k, name) && !strings.ContainsAny(v, "\r\n") {
-				h.Set(name, v)
-			}
+func (s *Session) setHeaders(h http.Header, r contracts.HTTPRequest, headers requestHeaders, class, origin string) error {
+	for i, v := range headers {
+		if v.set {
+			h.Set(allowedHeaders[i], v.value)
 		}
 	}
 	ua := uaDefault
