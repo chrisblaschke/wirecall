@@ -260,4 +260,12 @@ func TestBrowserKeys(t *testing.T) {
 	if done, _ := send("\x03"); !done {
 		t.Error("Ctrl-C should quit")
 	}
+
+	var static bytes.Buffer
+	if sel, err := Browse(nil, &static, BrowseItemsFrom([]contracts.ProviderSpec{p}), false); err != nil || sel != "" {
+		t.Fatalf("static Browse = %q, %v", sel, err)
+	}
+	if !strings.Contains(static.String(), "wikipedia.search") || !strings.Contains(static.String(), "wayback.archive") {
+		t.Fatalf("static Browse missing operations: %q", static.String())
+	}
 }

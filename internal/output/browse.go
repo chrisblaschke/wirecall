@@ -137,12 +137,23 @@ func Browse(in *os.File, out io.Writer, items []BrowseItem, color bool) (selecte
 }
 
 func browseStatic(out io.Writer, items []BrowseItem) error {
-	f := &Formatter{Format: FormatTable, Width: DefaultWidth}
-	r := contracts.NewResult("api browse")
-	for _, it := range items {
-		r.Add(map[string]any{"operation": it.Row.OperationID, "summary": it.Row.Summary})
+	ew := &errWriter{w: out}
+	ew.printf("api browse · %d results\n", len(items))
+	if len(items) == 0 {
+		return ew.err
 	}
-	return f.RenderEngineResult(out, r)
+	opW := len("OPERATION")
+	for _, it := range items {
+		opW = max(opW, min(36, textWidth(Safe(it.Row.OperationID))))
+	}
+	sumW := max(20, DefaultWidth-opW-2)
+	ew.println(pad("OPERATION", opW), "  ", "SUMMARY")
+	for _, it := range items {
+		op := truncate(Safe(oneLine(it.Row.OperationID)), opW)
+		sum := truncate(Safe(oneLine(it.Row.Summary)), sumW)
+		ew.println(pad(op, opW), "  ", sum)
+	}
+	return ew.err
 }
 
 type keyKind int
@@ -169,18 +180,25 @@ type key struct {
 	r    rune
 }
 
+var csiKeys = map[string]keyKind{
+	"A": keyUp, "B": keyDown, "5~": keyPageUp, "6~": keyPageDown,
+	"H": keyHome, "1~": keyHome, "7~": keyHome,
+	"F": keyEnd, "4~": keyEnd, "8~": keyEnd,
+}
+
+var ctrlKeys = map[byte]keyKind{
+	'\r': keyEnter, '\n': keyEnter, 0x7f: keyBackspace, 0x08: keyBackspace,
+	'\t': keyTab, 0x03: keyCtrlC, 0x15: keyCtrlU, 0x0e: keyDown, 0x10: keyUp,
+}
+
 // parseKeys decodes one read from a raw terminal. A lone ESC is the Esc key;
 // ESC followed by [ or O starts an arrow or navigation sequence.
 func parseKeys(b []byte) []key {
 	var keys []key
 	for len(b) > 0 {
-		switch c := b[0]; {
-		case c == 0x1b:
-			if len(b) == 1 {
-				keys, b = append(keys, key{kind: keyEsc}), b[1:]
-				continue
-			}
-			if b[1] != '[' && b[1] != 'O' {
+		c := b[0]
+		if c == 0x1b {
+			if len(b) == 1 || (b[1] != '[' && b[1] != 'O') {
 				keys, b = append(keys, key{kind: keyEsc}), b[1:]
 				continue
 			}
@@ -189,46 +207,25 @@ func parseKeys(b []byte) []key {
 				end++
 			}
 			if end >= len(b) {
-				keys = append(keys, key{kind: keyUnknown})
-				return keys
+				return append(keys, key{kind: keyUnknown})
 			}
-			seq := string(b[2 : end+1])
-			k := keyUnknown
-			switch seq {
-			case "A":
-				k = keyUp
-			case "B":
-				k = keyDown
-			case "5~":
-				k = keyPageUp
-			case "6~":
-				k = keyPageDown
-			case "H", "1~", "7~":
-				k = keyHome
-			case "F", "4~", "8~":
-				k = keyEnd
+			k, ok := csiKeys[string(b[2:end+1])]
+			if !ok {
+				k = keyUnknown
 			}
 			keys, b = append(keys, key{kind: k}), b[end+1:]
-		case c == '\r' || c == '\n':
-			keys, b = append(keys, key{kind: keyEnter}), b[1:]
-		case c == 0x7f || c == 0x08:
-			keys, b = append(keys, key{kind: keyBackspace}), b[1:]
-		case c == '\t':
-			keys, b = append(keys, key{kind: keyTab}), b[1:]
-		case c == 0x03:
-			keys, b = append(keys, key{kind: keyCtrlC}), b[1:]
-		case c == 0x15:
-			keys, b = append(keys, key{kind: keyCtrlU}), b[1:]
-		case c == 0x0e:
-			keys, b = append(keys, key{kind: keyDown}), b[1:]
-		case c == 0x10:
-			keys, b = append(keys, key{kind: keyUp}), b[1:]
-		case c < 0x20:
-			keys, b = append(keys, key{kind: keyUnknown}), b[1:]
-		default:
-			r, size := utf8.DecodeRune(b)
-			keys, b = append(keys, key{kind: keyRune, r: r}), b[size:]
+			continue
 		}
+		if k, ok := ctrlKeys[c]; ok {
+			keys, b = append(keys, key{kind: k}), b[1:]
+			continue
+		}
+		if c < 0x20 {
+			keys, b = append(keys, key{kind: keyUnknown}), b[1:]
+			continue
+		}
+		r, size := utf8.DecodeRune(b)
+		keys, b = append(keys, key{kind: keyRune, r: r}), b[size:]
 	}
 	return keys
 }
@@ -247,12 +244,13 @@ type browser struct {
 }
 
 func newBrowser(items []BrowseItem, color bool) *browser {
-	b := &browser{items: items, color: color}
-	b.hay = make([]string, len(items))
+	b := &browser{items: items, color: color, hay: make([]string, len(items))}
 	for i, it := range items {
 		r := it.Row
-		b.hay[i] = strings.ToLower(strings.Join([]string{r.OperationID, r.ProviderID, it.ProviderName,
-			r.Name, r.Summary, r.Category, strings.Join(it.Tags, " ")}, " "))
+		b.hay[i] = strings.ToLower(strings.Join([]string{
+			r.OperationID, r.ProviderID, it.ProviderName,
+			r.Name, r.Summary, r.Category, strings.Join(it.Tags, " "),
+		}, " "))
 	}
 	b.refresh()
 	return b
@@ -263,8 +261,7 @@ func (b *browser) refresh() {
 	b.visible = b.visible[:0]
 next:
 	for i, it := range b.items {
-		r := it.Row
-		if b.noKey && r.Required {
+		if b.noKey && it.Row.Required {
 			continue
 		}
 		for _, t := range terms {
@@ -359,23 +356,15 @@ func (b *browser) line(width int, segs ...seg) string {
 		if left <= 0 {
 			break
 		}
-		t := s.text
-		if n := utf8.RuneCountInString(t); n > left {
-			t = truncate(t, left)
-		}
+		t := truncate(s.text, left)
 		left -= utf8.RuneCountInString(t)
 		out.WriteString(paint(b.color, s.code, t))
 	}
-	if left > 0 {
-		out.WriteString(strings.Repeat(" ", left))
-	}
-	return out.String()
+	return pad(out.String(), width)
 }
 
 func wrap(s string, width int) []string {
-	if width < 8 {
-		width = 8
-	}
+	width = max(width, 8)
 	var lines []string
 	cur := ""
 	for _, word := range strings.Fields(s) {
@@ -386,12 +375,11 @@ func wrap(s string, width int) []string {
 			r := []rune(word)
 			lines, word = append(lines, string(r[:width])), string(r[width:])
 		}
-		switch {
-		case cur == "":
+		if cur == "" {
 			cur = word
-		case utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(word) <= width:
+		} else if utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(word) <= width {
 			cur += " " + word
-		default:
+		} else {
 			lines, cur = append(lines, cur), word
 		}
 	}
@@ -406,24 +394,24 @@ func (b *browser) render(width, height int) []string {
 	width, height = max(width, 40), max(height, 10)
 	lines := make([]string, 0, height)
 
-	toggle := func(on bool, label string) seg {
-		if on {
-			return seg{" [" + label + "]", sgrGreen}
-		}
-		return seg{" [" + label + "]", sgrDim}
+	toggleCode := sgrDim
+	if b.noKey {
+		toggleCode = sgrGreen
 	}
 	lines = append(lines, b.line(width,
 		seg{" wirecall api browse ", sgrBold},
 		seg{" " + strconv.Itoa(len(b.visible)) + "/" + strconv.Itoa(len(b.items)) + " operations", sgrDim},
-		toggle(b.noKey, "K no config")))
-	if b.typing {
+		seg{" [K no config]", toggleCode}))
+	switch {
+	case b.typing:
 		lines = append(lines, b.line(width, seg{" / ", sgrCyan}, seg{string(b.filter), ""}, seg{"█", sgrCyan}))
-	} else if len(b.filter) > 0 {
+	case len(b.filter) > 0:
 		lines = append(lines, b.line(width, seg{" / ", sgrDim}, seg{string(b.filter), ""}, seg{"   press / to edit", sgrDim}))
-	} else {
+	default:
 		lines = append(lines, b.line(width, seg{" / to filter", sgrDim}))
 	}
-	lines = append(lines, b.line(width, seg{strings.Repeat("─", width), sgrDim}))
+	rule := b.line(width, seg{strings.Repeat("─", width), sgrDim})
+	lines = append(lines, rule)
 
 	footer := b.line(width, seg{" ↑↓/jk move  / filter  K no config  ⏎ print command  q quit", sgrDim})
 	body := height - len(lines) - 1
@@ -451,7 +439,7 @@ func (b *browser) render(width, height int) []string {
 			if row == 0 && len(b.visible) == 0 {
 				list[row] = b.line(listW, seg{"  No matches. Backspace or Ctrl-U clears the filter.", sgrDim})
 			} else {
-				list[row] = strings.Repeat(" ", listW)
+				list[row] = pad("", listW)
 			}
 			continue
 		}
@@ -460,36 +448,28 @@ func (b *browser) render(width, height int) []string {
 		if i == b.cursor {
 			marker, idCode = "› ", "7;"+sgrBold
 		}
-		segs := []seg{{marker, sgrCyan}, {r.OperationID, idCode}, {"  ", ""}}
-		segs = append(segs, seg{oneLine(r.Summary), sgrDim})
-		list[row] = b.line(listW, segs...)
+		list[row] = b.line(listW, seg{marker, sgrCyan}, seg{r.OperationID, idCode}, seg{"  ", ""}, seg{oneLine(r.Summary), sgrDim})
 	}
 
+	paneLine := func(row, w int) string {
+		if row < len(detail) {
+			return pad(detail[row], w)
+		}
+		return pad("", w)
+	}
 	if side {
+		sep := paint(b.color, sgrDim, " │ ")
 		for row := range body {
-			right := ""
-			if row < len(detail) {
-				right = detail[row]
-			}
-			lines = append(lines, list[row]+paint(b.color, sgrDim, " │ ")+b.fitDetail(right, paneW))
+			lines = append(lines, list[row]+sep+paneLine(row, paneW))
 		}
 	} else {
 		lines = append(lines, list...)
-		lines = append(lines, b.line(width, seg{strings.Repeat("─", width), sgrDim}))
+		lines = append(lines, rule)
 		for row := range body - listH - 1 {
-			right := ""
-			if row < len(detail) {
-				right = detail[row]
-			}
-			lines = append(lines, b.fitDetail(right, width))
+			lines = append(lines, paneLine(row, width))
 		}
 	}
 	return append(lines, footer)
-}
-
-// detail lines are pre-styled; fitDetail only pads them.
-func (b *browser) fitDetail(s string, width int) string {
-	return s + strings.Repeat(" ", max(0, width-textWidth(s)))
 }
 
 func (b *browser) detail(width int) []string {
@@ -510,11 +490,11 @@ func (b *browser) detail(width int) []string {
 	out = append(out, "")
 	field := func(label, value string) {
 		for i, l := range wrap(value, width-10) {
+			prefix := pad("", 10)
 			if i == 0 {
-				out = append(out, paint(b.color, sgrDim, pad(label, 10))+l)
-			} else {
-				out = append(out, strings.Repeat(" ", 10)+l)
+				prefix = paint(b.color, sgrDim, pad(label, 10))
 			}
+			out = append(out, prefix+l)
 		}
 	}
 	field("Endpoint", strings.TrimSpace(r.Method+" "+it.URL))

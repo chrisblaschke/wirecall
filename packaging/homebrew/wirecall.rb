@@ -1,12 +1,14 @@
-# Release template only. Wirecall has no published Homebrew tap yet.
-# Publish only after the v0.2.0 release assets are live and the hashes below are set.
+# Release template for chrisblaschke/homebrew-tap (Formula/wirecall.rb).
+# Generate a release-ready formula from dist/checksums.txt via:
+#   scripts/render-homebrew-formula.sh <version> dist/checksums.txt Formula/wirecall.rb
+# Install once published to chrisblaschke/homebrew-tap:
+#   brew install chrisblaschke/tap/wirecall
 class Wirecall < Formula
   desc "Research people, companies and the web from the terminal"
   homepage "https://github.com/chrisblaschke/wirecall"
   version "0.2.0"
   license "MIT"
 
-  # Replace each placeholder SHA-256 with its entry in checksums.txt before publishing.
   on_macos do
     on_arm do
       url "https://github.com/chrisblaschke/wirecall/releases/download/v#{version}/wirecall_darwin_arm64.tar.gz"
