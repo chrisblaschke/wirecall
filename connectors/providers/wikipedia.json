@@ -1,0 +1,142 @@
+{
+  "id": "wikipedia",
+  "name": "Wikipedia",
+  "description": "Search English Wikipedia and read introductory text or rendered articles.",
+  "category": "reference",
+  "tags": [
+    "encyclopedia",
+    "articles",
+    "mediawiki"
+  ],
+  "docs_url": "https://www.mediawiki.org/wiki/API:REST_API",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://en.wikipedia.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "wikipedia.summary",
+      "provider_id": "wikipedia",
+      "name": "summary",
+      "summary": "Get the lead extract, page links and thumbnail when available.",
+      "method": "GET",
+      "origin": "https://en.wikipedia.org",
+      "path": "/api/rest_v1/page/summary/{title}",
+      "params": [
+        {
+          "name": "title",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Article title with underscores in place of spaces.",
+          "encode_slash": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Article title"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read an article introduction",
+          "args": {
+            "title": "Ada_Lovelace"
+          },
+          "cli": "wirecall api run wikipedia.summary -i '{\"title\":\"Ada_Lovelace\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "wikipedia.search",
+      "provider_id": "wikipedia",
+      "name": "search",
+      "summary": "Search titles and article text for matching pages and excerpts.",
+      "method": "GET",
+      "origin": "https://en.wikipedia.org",
+      "path": "/w/rest.php/v1/search/page",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Search expression."
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "type": "integer",
+          "description": "Maximum number of matches."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Search expression and result limit"
+        ]
+      },
+      "output": {
+        "extract_path": "pages",
+        "table_columns": [
+          "id",
+          "title",
+          "description"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find articles on plate tectonics",
+          "args": {
+            "q": "plate tectonics",
+            "limit": 5
+          },
+          "cli": "wirecall api run wikipedia.search -i '{\"q\":\"plate tectonics\",\"limit\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "wikipedia.page_html",
+      "provider_id": "wikipedia",
+      "name": "page_html",
+      "summary": "Fetch the full article as HTML, including references and section markup.",
+      "method": "GET",
+      "origin": "https://en.wikipedia.org",
+      "path": "/w/rest.php/v1/page/{title}/html",
+      "params": [
+        {
+          "name": "title",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Article title with underscores in place of spaces.",
+          "encode_slash": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Article title"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read the plate tectonics article as HTML",
+          "args": {
+            "title": "Plate_tectonics"
+          },
+          "cli": "wirecall api run wikipedia.page_html -i '{\"title\":\"Plate_tectonics\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

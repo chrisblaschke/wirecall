@@ -1,0 +1,119 @@
+{
+  "id": "sec-edgar",
+  "name": "SEC EDGAR",
+  "description": "Read US issuer filings and reported financial facts. No account or API key is needed, but you must supply contact information.",
+  "category": "finance",
+  "tags": [
+    "filings",
+    "xbrl",
+    "companies",
+    "cik"
+  ],
+  "docs_url": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://data.sec.gov",
+    "https://www.sec.gov"
+  ],
+  "auth": {
+    "type": "user_agent",
+    "env_var": "SEC_EDGAR_USER_AGENT",
+    "notes": "The SEC requires an explicit User-Agent identifying your organization and contact email. Configure it yourself. Never infer contact details from agent memory."
+  },
+  "operations": [
+    {
+      "id": "sec-edgar.submissions",
+      "provider_id": "sec-edgar",
+      "name": "submissions",
+      "summary": "Read an issuer profile and its recent EDGAR filing history.",
+      "method": "GET",
+      "origin": "https://data.sec.gov",
+      "path": "/submissions/CIK{cik}.json",
+      "params": [
+        {
+          "name": "cik",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Ten digits with leading zeros. Omit the CIK prefix."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Issuer CIK",
+          "Configured contact User-Agent"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read recent Apple filing metadata",
+          "args": {
+            "cik": "0000320193"
+          },
+          "cli": "wirecall api run sec-edgar.submissions -i '{\"cik\":\"0000320193\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "sec-edgar.company_facts",
+      "provider_id": "sec-edgar",
+      "name": "company_facts",
+      "summary": "Get an issuer’s reported XBRL facts grouped by taxonomy and concept.",
+      "method": "GET",
+      "origin": "https://data.sec.gov",
+      "path": "/api/xbrl/companyfacts/CIK{cik}.json",
+      "params": [
+        {
+          "name": "cik",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Ten digits with leading zeros. Omit the CIK prefix."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Issuer CIK",
+          "Configured contact User-Agent"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read Apple financial facts",
+          "args": {
+            "cik": "0000320193"
+          },
+          "cli": "wirecall api run sec-edgar.company_facts -i '{\"cik\":\"0000320193\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "sec-edgar.company_tickers",
+      "provider_id": "sec-edgar",
+      "name": "company_tickers",
+      "summary": "Download the SEC mapping of company names and ticker symbols to CIKs.",
+      "method": "GET",
+      "origin": "https://www.sec.gov",
+      "path": "/files/company_tickers.json",
+      "privacy": {
+        "data_sent": [
+          "Ticker directory request",
+          "Configured contact User-Agent"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Find issuer identifiers",
+          "args": {},
+          "cli": "wirecall api run sec-edgar.company_tickers"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "id": "stackexchange",
+  "name": "Stack Exchange",
+  "description": "Search public questions on Stack Overflow and other network sites.",
+  "category": "community",
+  "docs_url": "https://api.stackexchange.com/docs/advanced-search",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.stackexchange.com"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "stackexchange.search",
+      "provider_id": "stackexchange",
+      "name": "search",
+      "summary": "Find questions by keyword",
+      "method": "GET",
+      "origin": "https://api.stackexchange.com",
+      "path": "/2.3/search/advanced",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "site",
+          "in": "query",
+          "type": "string",
+          "default": "stackoverflow"
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "default": 1
+        },
+        {
+          "name": "pagesize",
+          "in": "query",
+          "type": "integer",
+          "default": 20
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "pagesize",
+        "items_path": "items",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "q, site, page, pagesize"
+        ]
+      },
+      "output": {
+        "extract_path": "items"
+      },
+      "examples": [
+        {
+          "title": "Find questions by keyword",
+          "args": {
+            "q": "sqlite"
+          },
+          "cli": "wirecall api run stackexchange.search -i '{\"q\":\"sqlite\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

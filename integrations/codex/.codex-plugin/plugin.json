@@ -1,0 +1,28 @@
+{
+  "name": "wirecall",
+  "version": "0.2.0",
+  "description": "Free LinkedIn, people, email, company, web, social and SEO research. Local CLI and MCP server.",
+  "author": {
+    "name": "Chris Blaschke"
+  },
+  "homepage": "https://github.com/chrisblaschke/wirecall",
+  "repository": "https://github.com/chrisblaschke/wirecall",
+  "license": "MIT",
+  "keywords": [
+    "cli",
+    "mcp",
+    "research",
+    "linkedin",
+    "web",
+    "zero-telemetry"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "wirecall": {
+      "command": "wirecall",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

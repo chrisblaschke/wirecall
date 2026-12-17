@@ -1,0 +1,97 @@
+{
+  "id": "pypi",
+  "name": "PyPI",
+  "description": "Read Python project metadata, published versions and distribution file hashes.",
+  "category": "development",
+  "tags": [
+    "python",
+    "packages",
+    "releases"
+  ],
+  "docs_url": "https://docs.pypi.org/api/json/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://pypi.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "pypi.package",
+      "provider_id": "pypi",
+      "name": "package",
+      "summary": "Get the latest release metadata and available release files.",
+      "method": "GET",
+      "origin": "https://pypi.org",
+      "path": "/pypi/{project}/json",
+      "params": [
+        {
+          "name": "project",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Registered Python project name."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Project name"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Inspect the requests project",
+          "args": {
+            "project": "requests"
+          },
+          "cli": "wirecall api run pypi.package -i '{\"project\":\"requests\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "pypi.release",
+      "provider_id": "pypi",
+      "name": "release",
+      "summary": "Inspect wheel and source distribution details for a specific release.",
+      "method": "GET",
+      "origin": "https://pypi.org",
+      "path": "/pypi/{project}/{version}/json",
+      "params": [
+        {
+          "name": "project",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Registered Python project name."
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Published version string."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Project name and release version"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read the file hashes for requests 2.32.3",
+          "args": {
+            "project": "requests",
+            "version": "2.32.3"
+          },
+          "cli": "wirecall api run pypi.release -i '{\"project\":\"requests\",\"version\":\"2.32.3\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

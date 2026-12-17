@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wirecall provider manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "allowed_origins",
+    "auth",
+    "operations"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/nonempty"
+    },
+    "name": {
+      "$ref": "#/$defs/nonempty"
+    },
+    "description": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "tags": {
+      "$ref": "#/$defs/strings"
+    },
+    "docs_url": {
+      "$ref": "#/$defs/url"
+    },
+    "privacy_url": {
+      "$ref": "#/$defs/url"
+    },
+    "verified_date": {
+      "$ref": "#/$defs/date"
+    },
+    "allowed_origins": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/origin"
+      }
+    },
+    "auth": {
+      "$ref": "#/$defs/auth"
+    },
+    "default_headers": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[!#$%&'*+.^_`|~A-Za-z0-9-]+$": {
+          "type": "string",
+          "pattern": "^[^\\r\\n]*$"
+        }
+      }
+    },
+    "rate_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests_per_minute"
+      ],
+      "properties": {
+        "requests_per_minute": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    }
+  },
+  "$defs": {
+    "nonempty": {
+      "type": "string",
+      "minLength": 1
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "date": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "origin": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+      "not": {
+        "pattern": "\\s"
+      }
+    },
+    "method": {
+      "enum": [
+        "GET",
+        "HEAD"
+      ]
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/(?!/)(?:[^{}?#\\\\\\s]|\\{[A-Za-z0-9_.-]+\\})*$"
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "none",
+            "bearer",
+            "user_agent"
+          ]
+        },
+        "env_var": {
+          "enum": [
+            "GITHUB_TOKEN",
+            "SEC_EDGAR_USER_AGENT"
+          ]
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "env_var"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bearer"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "env_var",
+              "optional"
+            ],
+            "properties": {
+              "env_var": {
+                "const": "GITHUB_TOKEN"
+              },
+              "optional": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "user_agent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "env_var"
+            ],
+            "properties": {
+              "env_var": {
+                "const": "SEC_EDGAR_USER_AGENT"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "provider_id",
+        "name",
+        "method",
+        "origin",
+        "path",
+        "privacy",
+        "output",
+        "read_only"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "provider_id": {
+          "$ref": "#/$defs/nonempty",
+          "description": "Must match the enclosing provider id."
+        },
+        "name": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "aliases": {
+          "$ref": "#/$defs/strings"
+        },
+        "category": {
+          "type": "string"
+        },
+        "tags": {
+          "$ref": "#/$defs/strings"
+        },
+        "method": {
+          "$ref": "#/$defs/method"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin",
+          "description": "Must occur in the enclosing provider's allowed_origins."
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/param"
+          }
+        },
+        "pagination": {
+          "$ref": "#/$defs/pagination"
+        },
+        "privacy": {
+          "$ref": "#/$defs/privacy"
+        },
+        "output": {
+          "$ref": "#/$defs/output"
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/example"
+          }
+        },
+        "read_only": {
+          "const": true,
+          "description": "Catalog operations are read-only GET or HEAD requests."
+        }
+      }
+    },
+    "param": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "in",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "in": {
+          "enum": [
+            "path",
+            "query"
+          ]
+        },
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "default": {},
+        "enum": {
+          "$ref": "#/$defs/strings"
+        },
+        "description": {
+          "type": "string"
+        },
+        "example": {},
+        "encode_slash": {
+          "type": "boolean"
+        },
+        "sensitive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "pagination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "style"
+      ],
+      "properties": {
+        "style": {
+          "enum": [
+            "page",
+            "offset"
+          ]
+        },
+        "param_name": {
+          "type": "string"
+        },
+        "limit_param": {
+          "type": "string"
+        },
+        "items_path": {
+          "type": "string"
+        },
+        "max_pages_default": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data_sent"
+      ],
+      "properties": {
+        "data_sent": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "retention_doc_url": {
+          "$ref": "#/$defs/url"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extract_path": {
+          "type": "string"
+        },
+        "default_fields": {
+          "$ref": "#/$defs/strings"
+        },
+        "table_columns": {
+          "$ref": "#/$defs/strings"
+        }
+      }
+    },
+    "example": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^": {}
+          }
+        },
+        "cli": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

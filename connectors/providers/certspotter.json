@@ -1,0 +1,49 @@
+{
+  "id": "certspotter",
+  "name": "Cert Spotter",
+  "description": "Monitor certificate issuance for your exact domain.",
+  "category": "web",
+  "docs_url": "https://sslmate.com/ct_search_api/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.certspotter.com"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "certspotter.issuances",
+      "provider_id": "certspotter",
+      "name": "issuances",
+      "summary": "Check certificate issuance for one domain",
+      "method": "GET",
+      "origin": "https://api.certspotter.com",
+      "path": "/v1/issuances",
+      "params": [
+        {
+          "name": "domain",
+          "in": "query",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "domain, include_subdomains"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Check certificate issuance for one domain",
+          "args": {
+            "domain": "example.com"
+          },
+          "cli": "wirecall api run certspotter.issuances -i '{\"domain\":\"example.com\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

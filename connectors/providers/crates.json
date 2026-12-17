@@ -1,0 +1,160 @@
+{
+  "id": "crates",
+  "name": "crates.io",
+  "description": "Search Rust packages and inspect published versions on the public Cargo registry.",
+  "category": "development",
+  "tags": [
+    "rust",
+    "cargo",
+    "packages"
+  ],
+  "docs_url": "https://crates.io/data-access",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://crates.io"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "crates.search",
+      "provider_id": "crates",
+      "name": "search",
+      "summary": "Search crate names and descriptions.",
+      "method": "GET",
+      "origin": "https://crates.io",
+      "path": "/api/v1/crates",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Package search text."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based result page."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Requested number of crates."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "crates",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search terms and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "crates",
+        "table_columns": [
+          "name",
+          "newest_version",
+          "downloads"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find serialization crates",
+          "args": {
+            "q": "serde",
+            "per_page": 5
+          },
+          "cli": "wirecall api run crates.search -i '{\"q\":\"serde\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "crates.crate",
+      "provider_id": "crates",
+      "name": "crate",
+      "summary": "Get crate metadata, repository links and release identifiers.",
+      "method": "GET",
+      "origin": "https://crates.io",
+      "path": "/api/v1/crates/{crate}",
+      "params": [
+        {
+          "name": "crate",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Published Rust crate name."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Crate name"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Inspect serde",
+          "args": {
+            "crate": "serde"
+          },
+          "cli": "wirecall api run crates.crate -i '{\"crate\":\"serde\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "crates.versions",
+      "provider_id": "crates",
+      "name": "versions",
+      "summary": "List released versions, including yanked releases and checksums.",
+      "method": "GET",
+      "origin": "https://crates.io",
+      "path": "/api/v1/crates/{crate}/versions",
+      "params": [
+        {
+          "name": "crate",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Published Rust crate name."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Crate name"
+        ]
+      },
+      "output": {
+        "extract_path": "versions",
+        "table_columns": [
+          "num",
+          "created_at",
+          "yanked"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Read the serde release history",
+          "args": {
+            "crate": "serde"
+          },
+          "cli": "wirecall api run crates.versions -i '{\"crate\":\"serde\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

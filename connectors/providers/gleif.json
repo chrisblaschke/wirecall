@@ -1,0 +1,105 @@
+{
+  "id": "gleif",
+  "name": "GLEIF",
+  "description": "Global Legal Entity Identifier records and registered names.",
+  "category": "company",
+  "docs_url": "https://www.gleif.org/en/lei-data/gleif-api",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.gleif.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "gleif.search",
+      "provider_id": "gleif",
+      "name": "search",
+      "summary": "Find a legal entity by name",
+      "method": "GET",
+      "origin": "https://api.gleif.org",
+      "path": "/api/v1/lei-records",
+      "params": [
+        {
+          "name": "filter[entity.legalName]",
+          "in": "query",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "page[number]",
+          "in": "query",
+          "type": "integer",
+          "default": 1
+        },
+        {
+          "name": "page[size]",
+          "in": "query",
+          "type": "integer",
+          "default": 10
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page[number]",
+        "limit_param": "page[size]",
+        "items_path": "data",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "filter[entity.legalName], page[number], page[size]"
+        ]
+      },
+      "output": {
+        "extract_path": "data"
+      },
+      "examples": [
+        {
+          "title": "Find a legal entity by name",
+          "args": {
+            "filter[entity.legalName]": "Microsoft Corporation"
+          },
+          "cli": "wirecall api run gleif.search -i '{\"filter[entity.legalName]\":\"Microsoft Corporation\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "gleif.lei",
+      "provider_id": "gleif",
+      "name": "lei",
+      "summary": "Read one LEI record",
+      "method": "GET",
+      "origin": "https://api.gleif.org",
+      "path": "/api/v1/lei-records/{lei}",
+      "params": [
+        {
+          "name": "lei",
+          "in": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "lei"
+        ]
+      },
+      "output": {
+        "extract_path": "data"
+      },
+      "examples": [
+        {
+          "title": "Read one LEI record",
+          "args": {
+            "lei": "HWUPKR0MPOU8FGXBT394"
+          },
+          "cli": "wirecall api run gleif.lei -i '{\"lei\":\"HWUPKR0MPOU8FGXBT394\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

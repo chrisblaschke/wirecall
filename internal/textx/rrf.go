@@ -1,0 +1,167 @@
+package textx
+
+import (
+	"cmp"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/chrisblaschke/wirecall/internal/contracts"
+)
+
+func family(name string) string {
+	switch strings.ToLower(name) {
+	case "bing", "bing rss", "yahoo", "ddg", "duckduckgo", "duckduckgo web", "ecosia", "qwant":
+		return "bing"
+	}
+	return strings.ToLower(name)
+}
+
+// Fuse applies reciprocal rank fusion (k=60) with one best vote per
+// independent index. Stable input order breaks ties, not response timing.
+func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
+	type record struct {
+		hit  contracts.SearchHit
+		best map[string]float64
+	}
+	var records []*record
+	byURL := make(map[string]*record)
+	for _, list := range lists {
+		for i, h := range list {
+			h.URL = CanonicalURL(Unwrap(h.URL))
+			if h.URL == "" {
+				continue
+			}
+			key := URLKey(h.URL)
+			if h.Rank <= 0 {
+				h.Rank = i + 1
+			}
+			engines := h.Engines
+			if len(engines) == 0 {
+				engines = []string{h.Engine}
+			}
+			rec := byURL[key]
+			if rec == nil {
+				h.Score = 0
+				h.Engines = nil
+				rec = &record{h, map[string]float64{}}
+				byURL[key] = rec
+				records = append(records, rec)
+			}
+			r := &rec.hit
+			if h.Rank < r.Rank {
+				r.Rank = h.Rank
+				r.Engine = h.Engine
+				r.URL = h.URL
+				if h.Title != "" {
+					r.Title = h.Title
+				}
+			}
+			if len(h.Snippet) > len(r.Snippet) {
+				r.Snippet = h.Snippet
+			}
+			if r.Published == "" {
+				r.Published = h.Published
+			}
+			for _, engine := range engines {
+				if !slices.Contains(r.Engines, engine) {
+					r.Engines = append(r.Engines, engine)
+				}
+				f := family(engine)
+				vote := 1 / (60 + float64(h.Rank))
+				if vote > rec.best[f] {
+					r.Score += vote - rec.best[f]
+					rec.best[f] = vote
+				}
+			}
+		}
+	}
+	var hits []contracts.SearchHit
+	words := queryTerms(query)
+	for _, rec := range records {
+		h := rec.hit
+		if len(words) > 0 {
+			h.Score = lexical(h, query, words, rec.best["wikipedia"])
+		}
+		hits = append(hits, h)
+	}
+	slices.SortStableFunc(hits, func(a, b contracts.SearchHit) int { return cmp.Compare(b.Score, a.Score) })
+	for i := range hits {
+		hits[i].Rank = i + 1
+	}
+	return hits
+}
+
+func tokens(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+}
+func queryTerms(q string) []string {
+	var terms []string
+	for word := range strings.FieldsSeq(strings.ToLower(q)) {
+		if strings.HasPrefix(word, "site:") || strings.HasPrefix(word, "-") || word == "or" {
+			continue
+		}
+		terms = append(terms, tokens(word)...)
+		if len(terms) >= 64 {
+			break
+		}
+	}
+	return terms[:min(64, len(terms))]
+}
+func lexical(h contracts.SearchHit, query string, words []string, wikiVote float64) float64 {
+	u, _ := url.Parse(h.URL)
+	title := " " + strings.Join(tokens(h.Title), " ") + " "
+	host := " " + strings.Join(tokens(u.Hostname()), " ") + " "
+	hay := title + host + strings.Join(tokens(h.Snippet+" "+u.Path), " ") + " "
+	// Even a perfect lexical match is worth less than a quarter of a
+	// first-place vote. Title, host and phrase matches break close ties.
+	var bonus float64
+	coverage := 0
+	for i, w := range words {
+		token := " " + w + " "
+		if strings.Contains(hay, token) {
+			coverage++
+			bonus += .001 / float64(len(words))
+		}
+		if strings.Contains(title, token) {
+			bonus += .0008 / float64(len(words))
+		}
+		if strings.Contains(host, token) {
+			bonus += .0004 / float64(len(words))
+		}
+		if i > 0 && strings.Contains(hay, " "+words[i-1]+token) {
+			bonus += .0006 / float64(len(words)-1)
+		}
+	}
+	phrase := strings.Join(words, " ")
+	if len(words) > 1 && strings.Contains(hay, " "+phrase+" ") {
+		bonus += .0005
+	}
+	for i, p := range strings.Split(strings.ToLower(query), "\"") {
+		if i%2 == 1 && p != "" && strings.Contains(hay, " "+strings.Join(tokens(p), " ")+" ") {
+			bonus += .0005
+			break
+		}
+	}
+	score := h.Score + bonus
+	if coverage == 0 {
+		score *= .2
+	} else if wikiVote > 0 && !strings.Contains(title, " "+phrase+" ") {
+		// The encyclopedia index often matches unrelated terms in article
+		// bodies. Don't demote exact subjects or independent web votes.
+		score -= .25 * wikiVote
+	}
+	// Penalize synthetic result pages, not ordinary article URLs containing keywords.
+	path := strings.ToLower(u.Path)
+	params := u.Query()
+	for _, k := range []string{"q", "query", "search", "s", "keywords"} {
+		if strings.Join(tokens(params.Get(k)), " ") == phrase {
+			return score * .05
+		}
+	}
+	if (strings.Contains(path, "/search/") || strings.Contains(path, "/crossword-solver/") || strings.Contains(path, "/jobs/")) && strings.Contains(strings.Join(tokens(path), " "), phrase) {
+		score *= .1
+	}
+	return score
+}

@@ -1,0 +1,155 @@
+{
+  "id": "dns",
+  "name": "DNS and domain records",
+  "description": "Look up public DNS records, domain registration data and certificate transparency records. Each lookup goes to the origin named by its operation.",
+  "category": "reference",
+  "tags": [
+    "dns",
+    "domains",
+    "certificates",
+    "rdap"
+  ],
+  "docs_url": "https://developers.google.com/speed/public-dns/docs/doh/json",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://dns.google",
+    "https://rdap.verisign.com",
+    "https://crt.sh"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "dns.resolve",
+      "provider_id": "dns",
+      "name": "resolve",
+      "summary": "Resolve a public DNS record with Google Public DNS over HTTPS.",
+      "method": "GET",
+      "origin": "https://dns.google",
+      "path": "/resolve",
+      "params": [
+        {
+          "name": "name",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Fully qualified domain name."
+        },
+        {
+          "name": "type",
+          "in": "query",
+          "type": "string",
+          "default": "A",
+          "description": "DNS record type or numeric code."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "DNS name and record type"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Look up IPv6 records",
+          "args": {
+            "name": "example.com",
+            "type": "AAAA"
+          },
+          "cli": "wirecall api run dns.resolve -i '{\"name\":\"example.com\",\"type\":\"AAAA\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "dns.rdap_domain",
+      "provider_id": "dns",
+      "name": "rdap_domain",
+      "summary": "Look up a .com domain registration in Verisign RDAP.",
+      "description": "Verisign returns registered .com records directly with HTTP 200, without a redirect. Wirecall does not follow redirects.",
+      "method": "GET",
+      "origin": "https://rdap.verisign.com",
+      "path": "/com/v1/domain/{domain}",
+      "params": [
+        {
+          "name": "domain",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Registered .com domain without a scheme or path."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Domain name"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Look up a .com registration",
+          "args": {
+            "domain": "example.com"
+          },
+          "cli": "wirecall api run dns.rdap_domain -i '{\"domain\":\"example.com\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "dns.crt_subdomains",
+      "provider_id": "dns",
+      "name": "crt_subdomains",
+      "summary": "Read matching certificate entries from crt.sh for a domain you manage.",
+      "method": "GET",
+      "origin": "https://crt.sh",
+      "path": "/",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "DNS name on the certificate."
+        },
+        {
+          "name": "output",
+          "in": "query",
+          "type": "string",
+          "default": "json",
+          "enum": [
+            "json"
+          ],
+          "description": "Fixed value for this endpoint."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Certificate name query"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "common_name",
+          "name_value",
+          "not_after"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Inspect certificate names for example.com",
+          "args": {
+            "q": "example.com"
+          },
+          "cli": "wirecall api run dns.crt_subdomains -i '{\"q\":\"example.com\"}'"
+        }
+      ],
+      "read_only": true,
+      "description": "The certificate search service can be unavailable or return an HTTP error during periods of high load. An error does not imply an absence of certificates."
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

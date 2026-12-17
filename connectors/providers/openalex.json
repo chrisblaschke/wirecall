@@ -1,0 +1,247 @@
+{
+  "id": "openalex",
+  "name": "OpenAlex",
+  "description": "Explore works, authors and research institutions. Keyless requests draw from a daily allowance shared by everyone on your network.",
+  "category": "research",
+  "tags": [
+    "scholarship",
+    "publications",
+    "authors",
+    "affiliations"
+  ],
+  "docs_url": "https://help.openalex.org/api/authentication/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.openalex.org"
+  ],
+  "auth": {
+    "type": "none",
+    "notes": "Anonymous requests share OpenAlex's polite pool. No key is read or sent."
+  },
+  "operations": [
+    {
+      "id": "openalex.works",
+      "provider_id": "openalex",
+      "name": "works",
+      "summary": "Search indexed works by title, abstract and available full text.",
+      "method": "GET",
+      "origin": "https://api.openalex.org",
+      "path": "/works",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "description": "Text to match."
+        },
+        {
+          "name": "filter",
+          "in": "query",
+          "type": "string",
+          "description": "Comma-separated field and value filters."
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "description": "Field and direction, such as cited_by_count:desc."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of results per page."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "results",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and filters",
+          "Sort and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "results",
+        "table_columns": [
+          "id",
+          "display_name",
+          "publication_year",
+          "doi"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find works by text",
+          "args": {
+            "search": "solar wind",
+            "per_page": 5
+          },
+          "cli": "wirecall api run openalex.works -i '{\"search\":\"solar wind\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "openalex.authors",
+      "provider_id": "openalex",
+      "name": "authors",
+      "summary": "Resolve author names to OpenAlex IDs and publication counts.",
+      "method": "GET",
+      "origin": "https://api.openalex.org",
+      "path": "/authors",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "description": "Text to match."
+        },
+        {
+          "name": "filter",
+          "in": "query",
+          "type": "string",
+          "description": "Comma-separated field and value filters."
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "description": "Field and direction, such as cited_by_count:desc."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of results per page."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "results",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and filters",
+          "Sort and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "results",
+        "table_columns": [
+          "id",
+          "display_name",
+          "works_count"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find authors by text",
+          "args": {
+            "search": "Example",
+            "per_page": 5
+          },
+          "cli": "wirecall api run openalex.authors -i '{\"search\":\"Example\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "openalex.institutions",
+      "provider_id": "openalex",
+      "name": "institutions",
+      "summary": "Find research organizations and their country and institution type.",
+      "method": "GET",
+      "origin": "https://api.openalex.org",
+      "path": "/institutions",
+      "params": [
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "description": "Text to match."
+        },
+        {
+          "name": "filter",
+          "in": "query",
+          "type": "string",
+          "description": "Comma-separated field and value filters."
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "description": "Field and direction, such as cited_by_count:desc."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of results per page."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "results",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and filters",
+          "Sort and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "results",
+        "table_columns": [
+          "id",
+          "display_name",
+          "country_code",
+          "type"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find institutions by text",
+          "args": {
+            "search": "University of Chicago",
+            "per_page": 5
+          },
+          "cli": "wirecall api run openalex.institutions -i '{\"search\":\"University of Chicago\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

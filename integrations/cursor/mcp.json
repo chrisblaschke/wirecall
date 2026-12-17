@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "wirecall": {
+      "command": "wirecall",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

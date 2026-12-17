@@ -1,0 +1,76 @@
+{
+  "id": "lever",
+  "name": "Lever",
+  "description": "Public job postings, teams and locations.",
+  "category": "jobs",
+  "docs_url": "https://github.com/lever/postings-api",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.lever.co"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "lever.jobs",
+      "provider_id": "lever",
+      "name": "jobs",
+      "summary": "Read a Lever careers board",
+      "method": "GET",
+      "origin": "https://api.lever.co",
+      "path": "/v0/postings/{site}",
+      "params": [
+        {
+          "name": "site",
+          "in": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "mode",
+          "in": "query",
+          "type": "string",
+          "default": "json",
+          "enum": [
+            "json"
+          ]
+        },
+        {
+          "name": "skip",
+          "in": "query",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "type": "integer",
+          "default": 25
+        }
+      ],
+      "pagination": {
+        "style": "offset",
+        "param_name": "skip",
+        "limit_param": "limit",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "site, mode, skip, limit"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read a Lever careers board",
+          "args": {
+            "site": "lever"
+          },
+          "cli": "wirecall api run lever.jobs -i '{\"site\":\"lever\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

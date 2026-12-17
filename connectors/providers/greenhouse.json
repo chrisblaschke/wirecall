@@ -1,0 +1,57 @@
+{
+  "id": "greenhouse",
+  "name": "Greenhouse",
+  "description": "Public job boards and vacancies.",
+  "category": "jobs",
+  "docs_url": "https://developers.greenhouse.io/job-board.html",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://boards-api.greenhouse.io"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "greenhouse.jobs",
+      "provider_id": "greenhouse",
+      "name": "jobs",
+      "summary": "List open roles on a Greenhouse job board",
+      "method": "GET",
+      "origin": "https://boards-api.greenhouse.io",
+      "path": "/v1/boards/{board}/jobs",
+      "params": [
+        {
+          "name": "board",
+          "in": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "content",
+          "in": "query",
+          "type": "boolean",
+          "default": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "board, content"
+        ]
+      },
+      "output": {
+        "extract_path": "jobs"
+      },
+      "examples": [
+        {
+          "title": "List open roles on a Greenhouse job board",
+          "args": {
+            "board": "stripe"
+          },
+          "cli": "wirecall api run greenhouse.jobs -i '{\"board\":\"stripe\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

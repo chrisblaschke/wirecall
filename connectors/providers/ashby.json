@@ -1,0 +1,57 @@
+{
+  "id": "ashby",
+  "name": "Ashby",
+  "description": "Public openings with published pay ranges.",
+  "category": "jobs",
+  "docs_url": "https://developers.ashbyhq.com/docs/public-job-posting-api",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.ashbyhq.com"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "ashby.jobs",
+      "provider_id": "ashby",
+      "name": "jobs",
+      "summary": "List jobs and compensation on an Ashby board",
+      "method": "GET",
+      "origin": "https://api.ashbyhq.com",
+      "path": "/posting-api/job-board/{board}",
+      "params": [
+        {
+          "name": "board",
+          "in": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "includeCompensation",
+          "in": "query",
+          "type": "boolean",
+          "default": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "board, includeCompensation"
+        ]
+      },
+      "output": {
+        "extract_path": "jobs"
+      },
+      "examples": [
+        {
+          "title": "List jobs and compensation on an Ashby board",
+          "args": {
+            "board": "Notion"
+          },
+          "cli": "wirecall api run ashby.jobs -i '{\"board\":\"Notion\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

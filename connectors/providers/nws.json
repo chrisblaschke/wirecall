@@ -1,0 +1,145 @@
+{
+  "id": "nws",
+  "name": "National Weather Service",
+  "description": "US weather forecasts, point metadata and alerts.",
+  "category": "weather",
+  "docs_url": "https://www.weather.gov/documentation/services-web-api",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.weather.gov"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "default_headers": {
+    "Accept": "application/geo+json"
+  },
+  "operations": [
+    {
+      "id": "nws.point",
+      "provider_id": "nws",
+      "name": "point",
+      "summary": "Find the NWS forecast grid for a location",
+      "method": "GET",
+      "origin": "https://api.weather.gov",
+      "path": "/points/{latitude},{longitude}",
+      "params": [
+        {
+          "name": "latitude",
+          "in": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "longitude",
+          "in": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "latitude, longitude"
+        ]
+      },
+      "output": {
+        "extract_path": "properties"
+      },
+      "examples": [
+        {
+          "title": "Find the NWS forecast grid for a location",
+          "args": {
+            "latitude": "41.88",
+            "longitude": "-87.63"
+          },
+          "cli": "wirecall api run nws.point -i '{\"latitude\":\"41.88\",\"longitude\":\"-87.63\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "nws.forecast",
+      "provider_id": "nws",
+      "name": "forecast",
+      "summary": "Get the forecast for an NWS grid point",
+      "method": "GET",
+      "origin": "https://api.weather.gov",
+      "path": "/gridpoints/{office}/{x},{y}/forecast",
+      "params": [
+        {
+          "name": "office",
+          "in": "path",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "x",
+          "in": "path",
+          "type": "integer",
+          "required": true
+        },
+        {
+          "name": "y",
+          "in": "path",
+          "type": "integer",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "office, x, y"
+        ]
+      },
+      "output": {
+        "extract_path": "properties.periods"
+      },
+      "examples": [
+        {
+          "title": "Get the forecast for an NWS grid point",
+          "args": {
+            "office": "TOP",
+            "x": 31,
+            "y": 80
+          },
+          "cli": "wirecall api run nws.forecast -i '{\"office\":\"TOP\",\"x\":31,\"y\":80}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "nws.alerts",
+      "provider_id": "nws",
+      "name": "alerts",
+      "summary": "Read active US weather alerts by state",
+      "method": "GET",
+      "origin": "https://api.weather.gov",
+      "path": "/alerts/active",
+      "params": [
+        {
+          "name": "area",
+          "in": "query",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "area"
+        ]
+      },
+      "output": {
+        "extract_path": "features"
+      },
+      "examples": [
+        {
+          "title": "Read active US weather alerts by state",
+          "args": {
+            "area": "IL"
+          },
+          "cli": "wirecall api run nws.alerts -i '{\"area\":\"IL\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+package social
+
+import (
+	"slices"
+	"testing"
+
+	c "github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/nettest"
+)
+
+func run(t *testing.T, f *nettest.Fake, name string, args map[string]any) c.EngineResult {
+	t.Helper()
+	for _, e := range Engines(nil) {
+		if e.Spec().Path[1] == name {
+			return e.Run(t.Context(), c.Input{Args: args}, f.Env())
+		}
+	}
+	t.Fatal(name)
+	return c.EngineResult{}
+}
+func TestYouTube(t *testing.T) {
+	f := nettest.New().AddHTML(youtube+"/results?search_query=sqlite", `<script>var ytInitialData = {"contents":[{"videoRenderer":{"videoId":"abc","title":{"runs":[{"text":"SQL"},{"text":"ite"}]},"ownerText":{"runs":[{"text":"Library"}]},"viewCountText":{"simpleText":"1,234 views"},"publishedTimeText":{"simpleText":"last month"},"lengthText":{"simpleText":"1:30"}}}]};</script>`)
+	r := run(t, f, "youtube", map[string]any{"query": "sqlite"})
+	if r.Count != 1 {
+		t.Fatal(r)
+	}
+	p := r.Items[0].(c.SocialPost)
+	if p.Title != "SQLite" || p.Channel != "Library" || p.Views != 1234 || p.Duration != "1:30" || p.PublishedAt != "last month" {
+		t.Fatal(p)
+	}
+	f.AddHTML(youtube+"/@library", `<link rel="canonical" href="https://www.youtube.com/channel/UC123">`).
+		AddHTML(youtube+"/feeds/videos.xml?channel_id=UC123", `<feed xmlns:yt="urn:yt"><author><name>Library</name></author><entry><yt:videoId>abc</yt:videoId><title>SQLite</title><published>2025-01-01</published></entry></feed>`)
+	r = run(t, f, "youtube", map[string]any{"channel": "@library"})
+	if r.Count != 1 || r.Items[0].(c.SocialPost).URL != watch("abc") || r.Items[0].(c.SocialPost).Channel != "Library" {
+		t.Fatalf("%+v %v", r, f.URLs())
+	}
+	f.AddJSON(youtube+"/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc&format=json", `{"title":"SQLite","author_name":"Library"}`).
+		AddHTML(watch("abc"), `<meta itemprop="duration" content="PT15M">`)
+	r = run(t, f, "youtube", map[string]any{"video": "https://youtu.be/abc"})
+	if r.Count != 1 || r.Partial || r.Items[0].(c.SocialPost).Duration != "PT15M" {
+		t.Fatal(r)
+	}
+	f.Reset()
+	r = run(t, f, "youtube", map[string]any{"video": "https://example.com/watch?v=abc"})
+	if r.OK || len(f.Requests()) != 0 {
+		t.Fatal(r)
+	}
+}
+func TestNews(t *testing.T) {
+	f := nettest.New().AddHTML(gnews+"/rss/search?ceid=US%3Aen&gl=US&hl=en-US&q=sqlite+when%3A24h", `<rss><channel><item><title>SQLite news - Journal</title><source>Journal</source><link>https://example.org/a</link></item></channel></rss>`).
+		AddJSON(gdelt+"/api/v2/doc/doc?format=json&maxrecords=20&mode=artlist&query=sqlite&timespan=24h", `{"articles":[{"title":"SQLite news","url":"https://example.org/b"},{"title":"Another article","url":"https://example.org/c","domain":"example.org"}]}`)
+	r := run(t, f, "news", map[string]any{"query": "sqlite"})
+	if !r.OK || r.Partial || r.Count != 2 || r.Items[0].(c.SocialPost).Channel != "Journal" {
+		t.Fatalf("%+v %v", r, f.URLs())
+	}
+}
+func TestRedditWarning(t *testing.T) {
+	f := nettest.New().AddSearch("site:reddit.com/r/golang sqlite", c.SearchHit{URL: "https://www.reddit.com/r/golang/comments/1", Engine: "bing"}, c.SearchHit{URL: "https://example.org/x"})
+	r := run(t, f, "reddit", map[string]any{"query": "sqlite", "sub": "golang"})
+	if r.Count != 1 || !slices.Contains(r.Warnings, redditWarning) || len(f.Requests()) != 0 {
+		t.Fatal(r)
+	}
+}
+func TestHNAndBluesky(t *testing.T) {
+	f := nettest.New().AddJSON(algolia+"/api/v1/search_by_date?query=Who+is+hiring&tags=story%2Cauthor_whoishiring", `{"hits":[{"objectID":"123","title":"Ask HN: Who is hiring? (December)"}]}`).
+		AddJSON(algolia+"/api/v1/search?hitsPerPage=20&query=sqlite&tags=comment%2Cstory_123", `{"hits":[{"objectID":"5","comment_text":"<p>SQLite role</p>","author":"acme"}]}`)
+	r := run(t, f, "hn", map[string]any{"query": "sqlite", "hiring": true})
+	if r.Count != 1 || r.Items[0].(c.SocialPost).Text != "SQLite role" {
+		t.Fatal(r)
+	}
+	f.AddJSON(firebase+"/v0/item/123.json", `{"title":"Who is hiring?","by":"whoishiring","descendants":35}`)
+	r = run(t, f, "hn", map[string]any{"hiring": true})
+	if r.Count != 1 || r.Items[0].(c.SocialPost).Comments != 35 {
+		t.Fatal(r)
+	}
+	f.AddBody(bsky+"/xrpc/app.bsky.feed.searchPosts?limit=20&q=sqlite", 403, "text/plain", nil)
+	r = run(t, f, "bluesky", map[string]any{"query": "sqlite"})
+	if r.OK || r.ExitCode() != c.ExitUpstreamRefused || len(r.Warnings) == 0 {
+		t.Fatal(r)
+	}
+}

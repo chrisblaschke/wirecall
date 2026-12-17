@@ -1,0 +1,133 @@
+{
+  "id": "wikidata",
+  "name": "Wikidata",
+  "description": "Resolve labels to item IDs and read multilingual facts and sitelinks.",
+  "category": "reference",
+  "tags": [
+    "knowledge",
+    "graph",
+    "entities",
+    "wikibase"
+  ],
+  "docs_url": "https://www.wikidata.org/wiki/Wikidata:REST_API",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://www.wikidata.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "wikidata.search",
+      "provider_id": "wikidata",
+      "name": "search",
+      "summary": "Match a label or alias to Wikibase entities.",
+      "method": "GET",
+      "origin": "https://www.wikidata.org",
+      "path": "/w/api.php",
+      "params": [
+        {
+          "name": "action",
+          "in": "query",
+          "type": "string",
+          "default": "wbsearchentities",
+          "enum": [
+            "wbsearchentities"
+          ],
+          "description": "Fixed value for this endpoint."
+        },
+        {
+          "name": "format",
+          "in": "query",
+          "type": "string",
+          "default": "json",
+          "enum": [
+            "json"
+          ],
+          "description": "Fixed value for this endpoint."
+        },
+        {
+          "name": "search",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Label or alias to look up."
+        },
+        {
+          "name": "language",
+          "in": "query",
+          "type": "string",
+          "default": "en",
+          "description": "Language code for matching labels."
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "type": "integer",
+          "description": "Maximum results."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Label text, language and result limit"
+        ]
+      },
+      "output": {
+        "extract_path": "search",
+        "table_columns": [
+          "id",
+          "label",
+          "description"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find the Wikidata ID for Earth",
+          "args": {
+            "search": "Earth"
+          },
+          "cli": "wirecall api run wikidata.search -i '{\"search\":\"Earth\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "wikidata.entity",
+      "provider_id": "wikidata",
+      "name": "entity",
+      "summary": "Get one item with its labels, aliases, statements and sitelinks.",
+      "method": "GET",
+      "origin": "https://www.wikidata.org",
+      "path": "/w/rest.php/wikibase/v1/entities/items/{id}",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Item identifier starting with Q."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Wikidata item ID"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Inspect the Earth item",
+          "args": {
+            "id": "Q2"
+          },
+          "cli": "wirecall api run wikidata.entity -i '{\"id\":\"Q2\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

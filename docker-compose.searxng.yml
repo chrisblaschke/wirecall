@@ -1,0 +1,39 @@
+# Optional Wirecall search backend. Stop with: docker compose -f docker-compose.searxng.yml down
+# Wirecall is MIT. SearXNG is a separate AGPL-3.0-or-later container.
+name: wirecall-search
+services:
+  searxng:
+    # SearXNG 2026.11.2-cccbc9e15. No host volumes or persistent index.
+    image: searxng/searxng@sha256:892ed5710603e38f9dc201e6a0b2f3f14dbdb8108edcadac30e55b165c979fb7
+    ports:
+      - "127.0.0.1:8888:8080"
+    configs:
+      - source: settings
+        target: /wirecall-settings.yml
+    environment:
+      SEARXNG_SETTINGS_PATH: /wirecall-settings.yml
+    tmpfs:
+      - /etc/searxng
+      - /var/cache/searxng
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        SEARXNG_SECRET="$$(head -c 32 /dev/urandom | base64)"
+        export SEARXNG_SECRET
+        exec /usr/local/searxng/entrypoint.sh
+    logging:
+      driver: local
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+configs:
+  settings:
+    content: |
+      use_default_settings: true
+      search:
+        formats: [html, json]
+      server:
+        limiter: false
+        image_proxy: false

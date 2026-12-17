@@ -1,0 +1,130 @@
+{
+  "id": "arxiv",
+  "name": "arXiv",
+  "description": "Retrieve preprints and abstracts as Atom XML. Space successive requests at least three seconds apart.",
+  "category": "research",
+  "tags": [
+    "papers",
+    "preprints",
+    "atom"
+  ],
+  "docs_url": "https://info.arxiv.org/help/api/user-manual.html",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://export.arxiv.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "arxiv.search",
+      "provider_id": "arxiv",
+      "name": "search",
+      "summary": "Search preprint metadata using arXiv field prefixes and Boolean operators.",
+      "method": "GET",
+      "origin": "https://export.arxiv.org",
+      "path": "/api/query",
+      "params": [
+        {
+          "name": "search_query",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Expression such as ti:transformer or cat:cs.CL."
+        },
+        {
+          "name": "start",
+          "in": "query",
+          "type": "integer",
+          "description": "Zero-based offset."
+        },
+        {
+          "name": "max_results",
+          "in": "query",
+          "type": "integer",
+          "description": "Maximum entries to return."
+        },
+        {
+          "name": "sortBy",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "relevance",
+            "lastUpdatedDate",
+            "submittedDate"
+          ],
+          "description": "Sort field."
+        },
+        {
+          "name": "sortOrder",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "ascending",
+            "descending"
+          ],
+          "description": "Sort direction."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Search expression, sort and range"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Find language research on transformers",
+          "args": {
+            "search_query": "ti:transformer AND cat:cs.CL",
+            "max_results": 5
+          },
+          "cli": "wirecall api run arxiv.search -i '{\"search_query\":\"ti:transformer AND cat:cs.CL\",\"max_results\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "arxiv.by_id",
+      "provider_id": "arxiv",
+      "name": "by_id",
+      "summary": "Fetch metadata for specific preprints, optionally pinning versions.",
+      "method": "GET",
+      "origin": "https://export.arxiv.org",
+      "path": "/api/query",
+      "params": [
+        {
+          "name": "id_list",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Comma-separated arXiv identifiers, without the arXiv prefix."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Preprint identifiers"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read the metadata for Attention Is All You Need",
+          "args": {
+            "id_list": "1706.03762"
+          },
+          "cli": "wirecall api run arxiv.by_id -i '{\"id_list\":\"1706.03762\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "rate_limit": {
+    "requests_per_minute": 20,
+    "notes": "Send one request at a time and wait at least three seconds between calls."
+  },
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

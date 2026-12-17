@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.chrisblaschke/wirecall",
+  "title": "wirecall",
+  "description": "Free LinkedIn, people, email, company, web, social and SEO research. Local CLI and MCP server.",
+  "version": "0.2.0",
+  "websiteUrl": "https://github.com/chrisblaschke/wirecall#install",
+  "repository": {
+    "url": "https://github.com/chrisblaschke/wirecall",
+    "source": "github"
+  },
+  "packages": [],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "installFromCheckout": "go install ./cmd/wirecall",
+      "stdio": {
+        "command": "wirecall",
+        "args": [
+          "mcp"
+        ]
+      }
+    }
+  }
+}

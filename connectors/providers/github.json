@@ -1,0 +1,730 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "description": "Look up repositories, releases, issues and account profiles on GitHub. Anonymous requests see public data.",
+  "category": "development",
+  "tags": [
+    "git",
+    "repositories",
+    "issues",
+    "releases"
+  ],
+  "docs_url": "https://docs.github.com/en/rest",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.github.com"
+  ],
+  "auth": {
+    "type": "bearer",
+    "env_var": "GITHUB_TOKEN",
+    "optional": true,
+    "notes": "A token raises rate limits and can expose private resources within its scope."
+  },
+  "default_headers": {
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  },
+  "operations": [
+    {
+      "id": "github.repo",
+      "provider_id": "github",
+      "name": "repo",
+      "summary": "Get the default branch, license, activity counts and other repository metadata.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Inspect the Go repository",
+          "args": {
+            "owner": "golang",
+            "repo": "go"
+          },
+          "cli": "wirecall api run github.repo -i '{\"owner\":\"golang\",\"repo\":\"go\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.search_repos",
+      "provider_id": "github",
+      "name": "search_repos",
+      "summary": "Find repositories by keyword, topic, language or star count.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/search/repositories",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Search expression including any qualifiers."
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "description": "Sort by stars, forks or update time."
+        },
+        {
+          "name": "order",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Direction for the selected sort field."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "items",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and qualifiers",
+          "Sorting and page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "extract_path": "items",
+        "table_columns": [
+          "full_name",
+          "stargazers_count",
+          "html_url"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Discover popular Go command-line tools",
+          "args": {
+            "q": "language:go topic:cli stars:>100",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.search_repos -i '{\"q\":\"language:go topic:cli stars:>100\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.search_issues",
+      "provider_id": "github",
+      "name": "search_issues",
+      "summary": "Find issues and pull requests using GitHub search qualifiers.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/search/issues",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Search expression including any qualifiers."
+        },
+        {
+          "name": "sort",
+          "in": "query",
+          "type": "string",
+          "description": "Sort by comments, creation or update time."
+        },
+        {
+          "name": "order",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "description": "Direction for the selected sort field."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "items_path": "items",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and qualifiers",
+          "Sorting and page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "extract_path": "items",
+        "table_columns": [
+          "number",
+          "title",
+          "state",
+          "html_url"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find open Go documentation issues",
+          "args": {
+            "q": "repo:golang/go is:issue is:open label:Documentation",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.search_issues -i '{\"q\":\"repo:golang/go is:issue is:open label:Documentation\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.releases",
+      "provider_id": "github",
+      "name": "releases",
+      "summary": "List releases and downloadable assets. Tags without a release are omitted.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/releases",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "tag_name",
+          "name",
+          "published_at"
+        ]
+      },
+      "examples": [
+        {
+          "title": "List recent GitHub CLI releases",
+          "args": {
+            "owner": "cli",
+            "repo": "cli",
+            "per_page": 3
+          },
+          "cli": "wirecall api run github.releases -i '{\"owner\":\"cli\",\"repo\":\"cli\",\"per_page\":3}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.user",
+      "provider_id": "github",
+      "name": "user",
+      "summary": "Read profile metadata for a GitHub account.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/users/{username}",
+      "params": [
+        {
+          "name": "username",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "GitHub login without an @ prefix."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Account login",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Look up the Go organization",
+          "args": {
+            "username": "golang"
+          },
+          "cli": "wirecall api run github.user -i '{\"username\":\"golang\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.readme",
+      "provider_id": "github",
+      "name": "readme",
+      "summary": "Read README metadata and Base64 content at a branch, tag or commit.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/readme",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "ref",
+          "in": "query",
+          "type": "string",
+          "description": "Git revision. Defaults to the default branch."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Optional revision",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Retrieve the Go README",
+          "args": {
+            "owner": "golang",
+            "repo": "go"
+          },
+          "cli": "wirecall api run github.readme -i '{\"owner\":\"golang\",\"repo\":\"go\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.issues",
+      "provider_id": "github",
+      "name": "issues",
+      "summary": "List repository issues, including pull requests in the issue tracker.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/issues",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "state",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "open",
+            "closed",
+            "all"
+          ],
+          "description": "Filter by current state."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Filter and page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "number",
+          "title",
+          "state"
+        ]
+      },
+      "examples": [
+        {
+          "title": "List Go issues and pull requests",
+          "args": {
+            "owner": "golang",
+            "repo": "go",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.issues -i '{\"owner\":\"golang\",\"repo\":\"go\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.pulls",
+      "provider_id": "github",
+      "name": "pulls",
+      "summary": "List pull requests and their source and target branches.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/pulls",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "state",
+          "in": "query",
+          "type": "string",
+          "enum": [
+            "open",
+            "closed",
+            "all"
+          ],
+          "description": "Filter by current state."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Filter and page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "number",
+          "title",
+          "state"
+        ]
+      },
+      "examples": [
+        {
+          "title": "List open Go pull requests",
+          "args": {
+            "owner": "golang",
+            "repo": "go",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.pulls -i '{\"owner\":\"golang\",\"repo\":\"go\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.commits",
+      "provider_id": "github",
+      "name": "commits",
+      "summary": "Read commit history from the default branch or a specified revision.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/commits",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Account or organization that owns the repository."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "sha",
+          "in": "query",
+          "type": "string",
+          "description": "Starting commit SHA or branch name."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of entries per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Filter and page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "sha",
+          "html_url"
+        ]
+      },
+      "examples": [
+        {
+          "title": "List recent Go commits",
+          "args": {
+            "owner": "golang",
+            "repo": "go",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.commits -i '{\"owner\":\"golang\",\"repo\":\"go\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.latest_release",
+      "provider_id": "github",
+      "name": "latest_release",
+      "summary": "Retrieve the latest published full release, excluding drafts and prereleases.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/releases/latest",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository owner or organization."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Find the latest GitHub CLI release",
+          "args": {
+            "owner": "cli",
+            "repo": "cli"
+          },
+          "cli": "wirecall api run github.latest_release -i '{\"owner\":\"cli\",\"repo\":\"cli\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "github.tags",
+      "provider_id": "github",
+      "name": "tags",
+      "summary": "List repository tags and the commits they reference.",
+      "method": "GET",
+      "origin": "https://api.github.com",
+      "path": "/repos/{owner}/{repo}/tags",
+      "params": [
+        {
+          "name": "owner",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository owner or organization."
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Repository name without the owner."
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "type": "integer",
+          "description": "One-based page number."
+        },
+        {
+          "name": "per_page",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of tags per page, up to 100."
+        }
+      ],
+      "pagination": {
+        "style": "page",
+        "param_name": "page",
+        "limit_param": "per_page",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Repository owner and name",
+          "Page controls",
+          "GITHUB_TOKEN, only if you set it"
+        ]
+      },
+      "output": {
+        "table_columns": [
+          "name",
+          "tarball_url"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Read five Go repository tags",
+          "args": {
+            "owner": "golang",
+            "repo": "go",
+            "per_page": 5
+          },
+          "cli": "wirecall api run github.tags -i '{\"owner\":\"golang\",\"repo\":\"go\",\"per_page\":5}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

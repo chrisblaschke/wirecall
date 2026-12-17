@@ -1,0 +1,85 @@
+{
+  "id": "orcid",
+  "name": "ORCID",
+  "description": "Published researcher identity and works.",
+  "category": "research",
+  "docs_url": "https://info.orcid.org/documentation/api-tutorials/api-tutorial-read-data-on-a-record/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://pub.orcid.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "default_headers": {
+    "Accept": "application/json"
+  },
+  "operations": [
+    {
+      "id": "orcid.record",
+      "provider_id": "orcid",
+      "name": "record",
+      "summary": "Read public ORCID record",
+      "method": "GET",
+      "origin": "https://pub.orcid.org",
+      "path": "/v3.0/{orcid}/record",
+      "params": [
+        {
+          "name": "orcid",
+          "in": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "orcid"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read public ORCID record",
+          "args": {
+            "orcid": "0000-0002-1825-0097"
+          },
+          "cli": "wirecall api run orcid.record -i '{\"orcid\":\"0000-0002-1825-0097\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "orcid.works",
+      "provider_id": "orcid",
+      "name": "works",
+      "summary": "Read public ORCID works",
+      "method": "GET",
+      "origin": "https://pub.orcid.org",
+      "path": "/v3.0/{orcid}/works",
+      "params": [
+        {
+          "name": "orcid",
+          "in": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "orcid"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read public ORCID works",
+          "args": {
+            "orcid": "0000-0002-1825-0097"
+          },
+          "cli": "wirecall api run orcid.works -i '{\"orcid\":\"0000-0002-1825-0097\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "id": "keys-openpgp",
+  "name": "keys.openpgp.org",
+  "description": "Fetch a public OpenPGP key by verified address or fingerprint.",
+  "category": "identity",
+  "docs_url": "https://keys.openpgp.org/about/api",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://keys.openpgp.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "keys-openpgp.by_email",
+      "provider_id": "keys-openpgp",
+      "name": "by_email",
+      "summary": "Look up a published public key by email",
+      "method": "GET",
+      "origin": "https://keys.openpgp.org",
+      "path": "/vks/v1/by-email/{email}",
+      "params": [
+        {
+          "name": "email",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "sensitive": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "email"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Look up a published public key by email",
+          "args": {
+            "email": "alice@example.com"
+          },
+          "cli": "wirecall api run keys-openpgp.by_email -i '{\"email\":\"alice@example.com\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "keys-openpgp.by_fingerprint",
+      "provider_id": "keys-openpgp",
+      "name": "by_fingerprint",
+      "summary": "Read a published public key by fingerprint",
+      "method": "GET",
+      "origin": "https://keys.openpgp.org",
+      "path": "/vks/v1/by-fingerprint/{fingerprint}",
+      "params": [
+        {
+          "name": "fingerprint",
+          "in": "path",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "fingerprint"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Read a published public key by fingerprint",
+          "args": {
+            "fingerprint": "EB85BB5FA33A75E15E944E63F231550C4F47E38E"
+          },
+          "cli": "wirecall api run keys-openpgp.by_fingerprint -i '{\"fingerprint\":\"EB85BB5FA33A75E15E944E63F231550C4F47E38E\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

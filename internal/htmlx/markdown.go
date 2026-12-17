@@ -1,0 +1,269 @@
+package htmlx
+
+import (
+	"html"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// ToMarkdown favors substantive, low-link-density main content. For short
+// stubs and link directories, retain the context from the rest of the page.
+func ToMarkdown(doc *Node) string {
+	if doc == nil {
+		return ""
+	}
+	root := doc
+	if b := doc.First("body"); b != nil {
+		root = b
+	}
+	for _, sel := range []string{"main", "article", "[role=main]"} {
+		candidate := root.First(sel)
+		if candidate == nil {
+			continue
+		}
+		total := utf8.RuneCountInString(candidate.Text())
+		if total < 200 {
+			continue
+		}
+		linked := 0
+		for _, a := range candidate.Find("a") {
+			linked += utf8.RuneCountInString(a.Text())
+		}
+		if linked*10 <= total*3 {
+			root = candidate
+			break
+		}
+	}
+	var w mdWriter
+	w.node(root)
+	return strings.TrimSpace(w.b.String()) + "\n"
+}
+
+type mdWriter struct {
+	b        strings.Builder
+	pending  int // -1 for an inline space, otherwise the desired line break count
+	lists    []int
+	firstRow bool
+}
+
+func (w *mdWriter) write(t string) {
+	if t == "" {
+		return
+	}
+	if w.b.Len() > 0 {
+		switch w.pending {
+		case -1:
+			w.b.WriteByte(' ')
+		case 1:
+			w.b.WriteByte('\n')
+		case 2:
+			w.b.WriteString("\n\n")
+		}
+	}
+	w.pending = 0
+	w.b.WriteString(t)
+}
+func (w *mdWriter) children(n *Node) {
+	for _, c := range n.Children {
+		w.node(c)
+	}
+}
+func (w *mdWriter) node(n *Node) {
+	switch n.Type {
+	case DocumentNode:
+		w.children(n)
+		return
+	case TextNode:
+		if r, _ := utf8.DecodeRuneInString(n.Data); unicode.IsSpace(r) && w.pending == 0 {
+			w.pending = -1
+		}
+		w.write(collapse(n.Data))
+		if r, _ := utf8.DecodeLastRuneInString(n.Data); unicode.IsSpace(r) && w.pending == 0 {
+			w.pending = -1
+		}
+		return
+	case ElementNode:
+	default:
+		return
+	}
+	if w.preSkip(n) {
+		return
+	}
+	switch n.Tag {
+	case "br":
+		w.pending = max(1, w.pending)
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		w.pending = 2
+		w.write(strings.Repeat("#", int(n.Tag[1]-'0')) + " " + n.Text())
+		w.pending = 2
+	case "hr":
+		w.pending = 2
+		w.write("---")
+		w.pending = 2
+	case "ul", "ol":
+		var count int
+		if n.Tag == "ol" {
+			count = 1
+		}
+		w.lists = append(w.lists, count)
+		if len(w.lists) == 1 {
+			w.pending = 2
+		}
+		w.children(n)
+		w.lists = w.lists[:len(w.lists)-1]
+		if len(w.lists) == 0 {
+			w.pending = 2
+		}
+	case "li":
+		i := len(w.lists) - 1
+		prefix := "- "
+		if i >= 0 && w.lists[i] > 0 {
+			prefix = strconv.Itoa(w.lists[i]) + ". "
+			w.lists[i]++
+		}
+		w.pending = max(1, w.pending)
+		w.write(strings.Repeat("  ", max(i, 0)) + prefix)
+		w.children(n)
+		w.pending = 1
+	case "table":
+		w.pending = 2
+		w.firstRow = true
+		w.children(n)
+		w.pending = 2
+	case "tr":
+		w.pending = max(w.pending, 1)
+		var cells []string
+		for _, c := range n.Children {
+			if c.Tag == "td" || c.Tag == "th" {
+				var cell mdWriter
+				cell.children(c)
+				cells = append(cells, strings.ReplaceAll(collapse(cell.b.String()), "|", "\\|"))
+			}
+		}
+		if len(cells) > 0 {
+			w.write("| " + strings.Join(cells, " | ") + " |")
+			if w.firstRow {
+				w.firstRow = false
+				w.pending = 1
+				w.write("|" + strings.Repeat(" --- |", len(cells)))
+			}
+		}
+		w.pending = 1
+	case "pre":
+		var code strings.Builder
+		n.walk(func(c *Node) bool {
+			if c.Type == TextNode {
+				code.WriteString(c.Data)
+			}
+			return !w.preSkip(c)
+		})
+		width, run := 3, 0
+		for _, r := range code.String() {
+			if r == '`' {
+				run++
+				width = max(width, run+1)
+			} else {
+				run = 0
+			}
+		}
+		fence := strings.Repeat("`", width)
+		w.pending = 2
+		w.write(fence + "\n" + strings.Trim(code.String(), "\n") + "\n" + fence)
+		w.pending = 2
+	case "blockquote":
+		var q mdWriter
+		q.children(n)
+		w.pending = 2
+		w.write("> " + strings.ReplaceAll(q.b.String(), "\n", "\n> "))
+		w.pending = 2
+	case "code", "strong", "b", "em", "i":
+		mark := "_"
+		if n.Tag == "code" {
+			mark = "`"
+		} else if n.Tag == "b" || n.Tag == "strong" {
+			mark = "**"
+		}
+		if t := n.Text(); t != "" {
+			w.write(mark + t + mark)
+		}
+	case "a", "img":
+		key, label, prefix := "href", n.Text(), ""
+		if n.Tag == "img" {
+			key = "src"
+			label, _ = n.Attr("alt")
+			prefix = "!"
+		}
+		dest, _ := n.Attr(key)
+		if safeURL(dest) {
+			dest = escapeDest.Replace(dest)
+			w.write(prefix + "[" + strings.ReplaceAll(label, "]", "\\]") + "](" + dest + ")")
+		} else {
+			w.write(label)
+		}
+	default:
+		block := blockTags[n.Tag] && !(n.Tag == "p" && n.Parent != nil && n.Parent.Tag == "li")
+		if block {
+			w.pending = 2
+		}
+		w.children(n)
+		if block {
+			w.pending = 2
+		}
+	}
+}
+
+func (w *mdWriter) preSkip(n *Node) bool {
+	return n.Tag == "head" || n.Tag == "title" || drop(n, &SanitizeStats{})
+}
+
+var escapeDest = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29")
+
+func safeURL(s string) bool {
+	u, err := url.Parse(strings.TrimSpace(s))
+	return s != "" && err == nil && u.User == nil && (u.Scheme == "" || u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto")
+}
+
+// HTML emits a limited structural subset, not the original executable markup.
+func HTML(doc *Node) string {
+	var b strings.Builder
+	allowed := set("a b i strong em code pre blockquote h1 h2 h3 h4 h5 h6 p div span article section main header figure figcaption img br hr ul ol li dl dt dd table thead tbody tfoot tr th td time")
+	var emit func(*Node)
+	emit = func(n *Node) {
+		if n.Type == TextNode {
+			b.WriteString(html.EscapeString(n.Data))
+			return
+		}
+		if n.Tag == "head" || drop(n, &SanitizeStats{}) {
+			return
+		}
+		if allowed[n.Tag] {
+			b.WriteString("<" + n.Tag)
+			for _, a := range n.Attrs {
+				switch a.Key {
+				case "href", "src":
+					if !safeURL(a.Val) {
+						continue
+					}
+				case "title", "alt", "datetime", "class", "id", "rel":
+				default:
+					continue
+				}
+				b.WriteString(" " + a.Key + "=\"" + html.EscapeString(a.Val) + "\"")
+			}
+			b.WriteByte('>')
+		}
+		for _, c := range n.Children {
+			emit(c)
+		}
+		if allowed[n.Tag] && !voidTags[n.Tag] {
+			b.WriteString("</" + n.Tag + ">")
+		}
+	}
+	if doc != nil {
+		emit(doc)
+	}
+	return b.String()
+}

@@ -1,0 +1,81 @@
+{
+  "id": "gdelt",
+  "name": "GDELT",
+  "description": "Global news coverage from the DOC 2.0 index.",
+  "category": "news",
+  "docs_url": "https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.gdeltproject.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "gdelt.search",
+      "provider_id": "gdelt",
+      "name": "search",
+      "summary": "Search news articles",
+      "method": "GET",
+      "origin": "https://api.gdeltproject.org",
+      "path": "/api/v2/doc/doc",
+      "params": [
+        {
+          "name": "query",
+          "in": "query",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "format",
+          "in": "query",
+          "type": "string",
+          "default": "json",
+          "enum": [
+            "json"
+          ]
+        },
+        {
+          "name": "mode",
+          "in": "query",
+          "type": "string",
+          "default": "artlist",
+          "enum": [
+            "artlist"
+          ]
+        },
+        {
+          "name": "timespan",
+          "in": "query",
+          "type": "string",
+          "default": "24h"
+        },
+        {
+          "name": "maxrecords",
+          "in": "query",
+          "type": "integer",
+          "default": 25
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "query, format, mode, timespan, maxrecords"
+        ]
+      },
+      "output": {
+        "extract_path": "articles"
+      },
+      "examples": [
+        {
+          "title": "Search news articles",
+          "args": {
+            "query": "solar energy"
+          },
+          "cli": "wirecall api run gdelt.search -i '{\"query\":\"solar energy\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

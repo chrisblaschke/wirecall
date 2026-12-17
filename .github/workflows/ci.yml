@@ -1,0 +1,71 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check tracked fixtures and connectors
+        shell: bash
+        run: |
+          git ls-files -z | while IFS= read -r -d '' path; do
+            case "${path##*/}" in
+              .env|.env.*) echo "Tracked environment file: $path" >&2; exit 1 ;;
+            esac
+          done
+          if git grep -ilE '(^|[^[:alnum:]-])linkedin[.]com/in/' -- \
+            ':(glob)**/fixtures/**' ':(glob)**/testdata/**' ':(glob)**/connectors/**'; then
+            echo 'Remove personal LinkedIn URLs from fixtures and connectors.' >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l . >&2; exit 1; }
+      - run: go test -race ./...
+      - run: go vet ./...
+      - name: Install strace for the syscall checks
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq strace jq
+      - name: Prove ZDR (R1-R12, reproducible static build, offline namespace, origin ledger, self-audit)
+        run: scripts/prove-zdr.sh --sudo-unshare
+
+  cross-compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: linux, arch: arm64 }
+          - { os: darwin, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+          - { os: windows, arch: amd64 }
+          - { os: windows, arch: arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Cross-compile wirecall
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+        run: go build -trimpath -buildvcs=false -ldflags="-s -w" ./cmd/wirecall

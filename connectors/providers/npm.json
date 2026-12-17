@@ -1,0 +1,157 @@
+{
+  "id": "npm",
+  "name": "npm",
+  "description": "Read public JavaScript package metadata, search the npm registry and inspect download totals.",
+  "category": "development",
+  "tags": [
+    "javascript",
+    "packages",
+    "registry",
+    "downloads"
+  ],
+  "docs_url": "https://github.com/npm/registry/tree/main/docs",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://registry.npmjs.org",
+    "https://api.npmjs.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "npm.package",
+      "provider_id": "npm",
+      "name": "package",
+      "summary": "Read distribution tags, versions and dependency metadata.",
+      "method": "GET",
+      "origin": "https://registry.npmjs.org",
+      "path": "/{package}",
+      "params": [
+        {
+          "name": "package",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Scoped or unscoped npm package name.",
+          "encode_slash": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Package name"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Inspect the is-number package",
+          "args": {
+            "package": "is-number"
+          },
+          "cli": "wirecall api run npm.package -i '{\"package\":\"is-number\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "npm.search",
+      "provider_id": "npm",
+      "name": "search",
+      "summary": "Search public packages by name, keyword or description.",
+      "method": "GET",
+      "origin": "https://registry.npmjs.org",
+      "path": "/-/v1/search",
+      "params": [
+        {
+          "name": "text",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Search text and optional registry qualifiers."
+        },
+        {
+          "name": "size",
+          "in": "query",
+          "type": "integer",
+          "description": "Maximum matches to return."
+        },
+        {
+          "name": "from",
+          "in": "query",
+          "type": "integer",
+          "description": "Zero-based result offset."
+        }
+      ],
+      "pagination": {
+        "style": "offset",
+        "param_name": "from",
+        "limit_param": "size",
+        "items_path": "objects",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Search text and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "objects"
+      },
+      "examples": [
+        {
+          "title": "Find TypeScript parsers",
+          "args": {
+            "text": "typescript parser",
+            "size": 5
+          },
+          "cli": "wirecall api run npm.search -i '{\"text\":\"typescript parser\",\"size\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "npm.downloads",
+      "provider_id": "npm",
+      "name": "downloads",
+      "summary": "Get one total for a named period, date or inclusive date range.",
+      "method": "GET",
+      "origin": "https://api.npmjs.org",
+      "path": "/downloads/point/{period}/{package}",
+      "params": [
+        {
+          "name": "period",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Use last-day, last-week, last-month or YYYY-MM-DD:YYYY-MM-DD."
+        },
+        {
+          "name": "package",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "Scoped or unscoped npm package name.",
+          "encode_slash": true
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Package name and reporting period"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Check weekly TypeScript downloads",
+          "args": {
+            "period": "last-week",
+            "package": "typescript"
+          },
+          "cli": "wirecall api run npm.downloads -i '{\"period\":\"last-week\",\"package\":\"typescript\"}'"
+        }
+      ],
+      "read_only": true
+    }
+  ]
+}

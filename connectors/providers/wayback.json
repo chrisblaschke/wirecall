@@ -1,0 +1,139 @@
+{
+  "id": "wayback",
+  "name": "Wayback Machine",
+  "description": "Find saved copies of a public URL and inspect capture timestamps in the Internet Archive index.",
+  "category": "archives",
+  "tags": [
+    "internet",
+    "archive",
+    "cdx",
+    "snapshots"
+  ],
+  "docs_url": "https://archive.org/help/wayback_api.php",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://web.archive.org",
+    "https://archive.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "wayback.availability",
+      "provider_id": "wayback",
+      "name": "availability",
+      "summary": "Locate the closest available snapshot to a requested date.",
+      "method": "GET",
+      "origin": "https://archive.org",
+      "path": "/wayback/available",
+      "params": [
+        {
+          "name": "url",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Public page URL without private tokens or session data."
+        },
+        {
+          "name": "timestamp",
+          "in": "query",
+          "type": "string",
+          "description": "Capture date or timestamp, from YYYY to YYYYMMDDhhmmss."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Page URL and optional capture date"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Locate an archived page around January 2020",
+          "args": {
+            "url": "https://example.com",
+            "timestamp": "20200101"
+          },
+          "cli": "wirecall api run wayback.availability -i '{\"url\":\"https://example.com\",\"timestamp\":\"20200101\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "wayback.cdx_search",
+      "provider_id": "wayback",
+      "name": "cdx_search",
+      "summary": "List indexed captures as JSON rows, beginning with column names.",
+      "method": "GET",
+      "origin": "https://web.archive.org",
+      "path": "/cdx/search/cdx",
+      "params": [
+        {
+          "name": "url",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Public page URL without private tokens or session data."
+        },
+        {
+          "name": "output",
+          "in": "query",
+          "type": "string",
+          "default": "json",
+          "enum": [
+            "json"
+          ],
+          "description": "Fixed value for this endpoint."
+        },
+        {
+          "name": "from",
+          "in": "query",
+          "type": "string",
+          "description": "First capture timestamp or year."
+        },
+        {
+          "name": "to",
+          "in": "query",
+          "type": "string",
+          "description": "Last capture timestamp or year."
+        },
+        {
+          "name": "filter",
+          "in": "query",
+          "type": "string",
+          "description": "Field condition such as statuscode:200."
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "type": "integer",
+          "default": 10,
+          "description": "Maximum capture rows."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "Page URL, timestamp bounds and capture filters"
+        ]
+      },
+      "output": {},
+      "examples": [
+        {
+          "title": "Find three captures from 2020",
+          "args": {
+            "url": "https://example.com",
+            "from": "2020",
+            "to": "2020",
+            "limit": 3
+          },
+          "cli": "wirecall api run wayback.cdx_search -i '{\"url\":\"https://example.com\",\"from\":\"2020\",\"to\":\"2020\",\"limit\":3}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}

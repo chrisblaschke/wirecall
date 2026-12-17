@@ -1,0 +1,201 @@
+{
+  "id": "crossref",
+  "name": "Crossref",
+  "description": "Search published works and journals using metadata deposited by Crossref members.",
+  "category": "research",
+  "tags": [
+    "doi",
+    "journals",
+    "citations"
+  ],
+  "docs_url": "https://www.crossref.org/documentation/retrieve-metadata/rest-api/",
+  "verified_date": "2026-12-17",
+  "allowed_origins": [
+    "https://api.crossref.org"
+  ],
+  "auth": {
+    "type": "none"
+  },
+  "operations": [
+    {
+      "id": "crossref.works_search",
+      "provider_id": "crossref",
+      "name": "works_search",
+      "summary": "Find publications by title, author or bibliographic citation.",
+      "method": "GET",
+      "origin": "https://api.crossref.org",
+      "path": "/works",
+      "params": [
+        {
+          "name": "query",
+          "in": "query",
+          "type": "string",
+          "required": true,
+          "description": "Bibliographic search text."
+        },
+        {
+          "name": "filter",
+          "in": "query",
+          "type": "string",
+          "description": "Comma-separated Crossref filter expressions."
+        },
+        {
+          "name": "select",
+          "in": "query",
+          "type": "string",
+          "description": "Comma-separated metadata field names."
+        },
+        {
+          "name": "rows",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of records per page."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "type": "integer",
+          "description": "Zero-based starting row."
+        }
+      ],
+      "pagination": {
+        "style": "offset",
+        "param_name": "offset",
+        "limit_param": "rows",
+        "items_path": "message.items",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Bibliographic text, filters and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "message.items",
+        "table_columns": [
+          "DOI",
+          "title",
+          "publisher"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find papers on ocean circulation",
+          "args": {
+            "query": "ocean circulation",
+            "rows": 5
+          },
+          "cli": "wirecall api run crossref.works_search -i '{\"query\":\"ocean circulation\",\"rows\":5}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "crossref.doi_lookup",
+      "provider_id": "crossref",
+      "name": "doi_lookup",
+      "summary": "Read the registration record for a DOI with a single slash.",
+      "method": "GET",
+      "origin": "https://api.crossref.org",
+      "path": "/works/{prefix}/{suffix}",
+      "params": [
+        {
+          "name": "prefix",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "DOI component before the slash, including 10."
+        },
+        {
+          "name": "suffix",
+          "in": "path",
+          "type": "string",
+          "required": true,
+          "description": "DOI component after the slash. Use works_search for multipart suffixes."
+        }
+      ],
+      "privacy": {
+        "data_sent": [
+          "DOI prefix and suffix"
+        ]
+      },
+      "output": {
+        "extract_path": "message"
+      },
+      "examples": [
+        {
+          "title": "Resolve a Nature DOI",
+          "args": {
+            "prefix": "10.1038",
+            "suffix": "nature12373"
+          },
+          "cli": "wirecall api run crossref.doi_lookup -i '{\"prefix\":\"10.1038\",\"suffix\":\"nature12373\"}'"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "id": "crossref.journals",
+      "provider_id": "crossref",
+      "name": "journals",
+      "summary": "Look up journal titles, publishers and ISSNs.",
+      "method": "GET",
+      "origin": "https://api.crossref.org",
+      "path": "/journals",
+      "params": [
+        {
+          "name": "query",
+          "in": "query",
+          "type": "string",
+          "description": "Journal title or keyword."
+        },
+        {
+          "name": "rows",
+          "in": "query",
+          "type": "integer",
+          "description": "Number of records per page."
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "type": "integer",
+          "description": "Zero-based starting row."
+        }
+      ],
+      "pagination": {
+        "style": "offset",
+        "param_name": "offset",
+        "limit_param": "rows",
+        "items_path": "message.items",
+        "max_pages_default": 5
+      },
+      "privacy": {
+        "data_sent": [
+          "Journal query and page controls"
+        ]
+      },
+      "output": {
+        "extract_path": "message.items",
+        "table_columns": [
+          "title",
+          "publisher",
+          "ISSN"
+        ]
+      },
+      "examples": [
+        {
+          "title": "Find ecology journals",
+          "args": {
+            "query": "ecology",
+            "rows": 5
+          },
+          "cli": "wirecall api run crossref.journals -i '{\"query\":\"ecology\",\"rows\":5}'"
+        }
+      ],
+      "read_only": true
+    }
+  ],
+  "default_headers": {
+    "User-Agent": "Wirecall/0.2 (https://github.com/chrisblaschke/wirecall)"
+  }
+}
