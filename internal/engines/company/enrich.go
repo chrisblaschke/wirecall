@@ -51,7 +51,7 @@ func (p *profile) page(resp *c.HTTPResponse, in c.Input) {
 	doc := htmlx.Parse(resp.Body, resp.Get("Content-Type"))
 	meta := htmlx.ExtractMeta(doc, target)
 	if includes(in, "tech") {
-		p.tech.page(doc, target)
+		p.tech.page(doc, resp.Header, target)
 	}
 	for _, entry := range htmlx.ExtractJSONLD(doc) {
 		switch str(entry, "@type") {
@@ -122,15 +122,34 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	var wikiErr, historyErr, secErr, gleifErr error
 	var secRows, leiRows []c.FilingRecord
 	var history [][]string
+	var ghData struct {
+		Name, Description, Location string
+		Followers                   int
+		Avatar                      string `json:"avatar_url"`
+	}
+	var ghTarget string
+	var ghErr error
+	var ghFetched bool
 	openings := c.NewResult("company jobs")
 	if u != nil {
 		if includes(in, "tech") || includes(in, "dns") {
 			wg.Go(func() { info = mail(ctx, env, u.Hostname()) })
 		}
 		if includes(in, "overview") || includes(in, "social") || includes(in, "people") || includes(in, "tech") {
-			for i, path := range []string{"", "about"} {
-				wg.Go(func() { pages[i].resp, pages[i].err = get(ctx, env, "directed", p.URL+path) })
-			}
+			wg.Go(func() {
+				var pageWG sync.WaitGroup
+				for i, path := range []string{"", "about"} {
+					pageWG.Go(func() { pages[i].resp, pages[i].err = get(ctx, env, "directed", p.URL+path) })
+				}
+				pageWG.Wait()
+				if e.active(in, "github") && includes(in, "social") {
+					if org := findGitHubOrg(pages[0].resp, pages[1].resp); org != "" {
+						ghTarget = github + "/orgs/" + org
+						ghFetched = true
+						ghErr = readJSON(ctx, env, "github", ghTarget, &ghData)
+					}
+				}
+			})
 		}
 	}
 	if e.active(in, "wikidata") {
@@ -188,24 +207,29 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			p.social(wikiData.LinkedInURL, "wikidata", target, c.MethodAPI)
 		}
 	}
-	if e.active(in, "github") && p.Socials["github"] != "" {
+	if ghFetched {
+		if ghErr != nil {
+			warn(ghErr)
+		} else {
+			p.set("name", &p.Name, ghData.Name, "github", ghTarget, c.MethodAPI)
+			p.set("description", &p.Description, ghData.Description, "github", ghTarget, c.MethodAPI)
+			p.set("logo_url", &p.LogoURL, ghData.Avatar, "github", ghTarget, c.MethodAPI)
+			p.Followers = ghData.Followers
+			p.Evidence = append(p.Evidence, evidence("followers", strconv.Itoa(ghData.Followers), "github", ghTarget, c.MethodAPI))
+		}
+	} else if e.active(in, "github") && p.Socials["github"] != "" {
 		u, _ := url.Parse(p.Socials["github"])
 		org := strings.Trim(u.Path, "/")
 		if validSlug.MatchString(org) {
-			var data struct {
-				Name, Description, Location string
-				Followers                   int
-				Avatar                      string `json:"avatar_url"`
-			}
 			target := github + "/orgs/" + org
-			if err := readJSON(ctx, env, "github", target, &data); err != nil {
+			if err := readJSON(ctx, env, "github", target, &ghData); err != nil {
 				warn(err)
 			} else {
-				p.set("name", &p.Name, data.Name, "github", target, c.MethodAPI)
-				p.set("description", &p.Description, data.Description, "github", target, c.MethodAPI)
-				p.set("logo_url", &p.LogoURL, data.Avatar, "github", target, c.MethodAPI)
-				p.Followers = data.Followers
-				p.Evidence = append(p.Evidence, evidence("followers", strconv.Itoa(data.Followers), "github", target, c.MethodAPI))
+				p.set("name", &p.Name, ghData.Name, "github", target, c.MethodAPI)
+				p.set("description", &p.Description, ghData.Description, "github", target, c.MethodAPI)
+				p.set("logo_url", &p.LogoURL, ghData.Avatar, "github", target, c.MethodAPI)
+				p.Followers = ghData.Followers
+				p.Evidence = append(p.Evidence, evidence("followers", strconv.Itoa(ghData.Followers), "github", target, c.MethodAPI))
 			}
 		}
 	}
@@ -266,6 +290,45 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	for _, person := range p.people {
 		r.Add(person)
 	}
+}
+
+func findGitHubOrg(resps ...*c.HTTPResponse) string {
+	for _, resp := range resps {
+		if resp == nil {
+			continue
+		}
+		tmp := profile{Company: c.Company{Socials: map[string]string{}}}
+		doc := htmlx.Parse(resp.Body, resp.Get("Content-Type"))
+		for _, entry := range htmlx.ExtractJSONLD(doc) {
+			switch str(entry, "@type") {
+			case "Organization", "Corporation", "LocalBusiness", "EducationalOrganization":
+				tmp.social(str(entry, "sameAs"), "directed", resp.FinalURL, c.MethodJSONLD)
+				if aliases, ok := entry["sameAs"].([]any); ok {
+					for _, a := range aliases {
+						if s, ok := a.(string); ok {
+							tmp.social(s, "directed", resp.FinalURL, c.MethodJSONLD)
+						}
+					}
+				}
+			}
+		}
+		if tmp.Socials["github"] == "" {
+			for _, l := range htmlx.ExtractLinks(doc, resp.FinalURL) {
+				tmp.social(l.URL, "directed", resp.FinalURL, c.MethodHTML)
+				if tmp.Socials["github"] != "" {
+					break
+				}
+			}
+		}
+		if raw := tmp.Socials["github"]; raw != "" {
+			if parsed, err := url.Parse(raw); err == nil {
+				if org := strings.Trim(parsed.Path, "/"); validSlug.MatchString(org) {
+					return org
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func wikidata(ctx context.Context, env c.Env, name, domain string) (c.Company, error) {

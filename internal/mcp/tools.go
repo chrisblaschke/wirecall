@@ -123,7 +123,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 			}
 			// Individual tools remain selectable with --tools.
 			switch t.spec.Name() {
-			case "linkedin profile", "linkedin job", "linkedin company", "linkedin jobs", "web links", "company filings", "company tech", "seo dns", "seo headers":
+			case "linkedin profile", "linkedin job", "linkedin company", "linkedin jobs", "web links", "company filings", "company tech", "seo dns", "seo headers", "seo subdomains":
 				continue
 			case "company enrich":
 				if name != "company_research" {

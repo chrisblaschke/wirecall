@@ -80,3 +80,53 @@ func TestHeaders(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestSubdomains(t *testing.T) {
+	const d = "example.org"
+	f := nettest.New().
+		AddJSON(crtshOrigin+"/?output=json&q=%25.example.org", `[
+			{"common_name":"*.api.example.org","name_value":"*.api.example.org\napi.example.org\nother.evil.org","not_before":"2024-03-01T00:00:00"},
+			{"common_name":"docs.example.org","name_value":"docs.example.org","not_before":"2025-05-10T00:00:00"}
+		]`).
+		AddJSON(certspotterOrigin+"/v1/issuances?domain=example.org&expand=dns_names&include_subdomains=true", `[
+			{"dns_names":["api.example.org","app.example.org","example.org.evil.net"],"not_before":"2026-01-15T12:00:00Z"}
+		]`).
+		AddJSON(waybackOrigin+"/cdx/search/cdx?collapse=urlkey&fl=original%2Ctimestamp&limit=500&output=json&url=%2A.example.org%2F%2A", `[
+			["original","timestamp"],
+			["https://api.example.org/v1","20230102120000"],
+			["http://blog.example.org/post","20240615000000"]
+		]`).
+		AddDNS("A", "api.example.org", c.DNSAnswer{Records: []string{"93.184.216.34"}}).
+		AddDNS("AAAA", "api.example.org", c.DNSAnswer{Records: []string{"2606:2800:220:1:248:1893:25c8:1946"}})
+
+	e := Engine{"subdomains"}
+	if err := e.Spec().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.Plan(c.Input{Args: map[string]any{"domain": d, "resolve": true}})
+	if err != nil || len(plan.Targets) != 4 {
+		t.Fatalf("unexpected plan: %+v err=%v", plan, err)
+	}
+
+	r := e.Run(t.Context(), c.Input{Args: map[string]any{"domain": d, "resolve": true}}, f.Env())
+	if !r.OK || r.Partial || r.Count != 4 || len(r.Sources) != 3 {
+		t.Fatalf("unexpected result: %+v %v", r, f.URLs())
+	}
+	api := r.Items[0].(c.SubdomainRecord)
+	if api.Name != "api.example.org" || !slices.Equal(api.Sources, []string{"certspotter", "crtsh", "wayback"}) ||
+		api.FirstSeen != "2023-01-02" || api.LastSeen != "2026-01-15" ||
+		api.Resolves == nil || !*api.Resolves || len(api.IPs) != 2 {
+		t.Fatalf("unexpected api record: %+v", api)
+	}
+	appRec := r.Items[1].(c.SubdomainRecord)
+	if appRec.Name != "app.example.org" || appRec.Resolves == nil || *appRec.Resolves {
+		t.Fatalf("expected unresolved app record, got %+v", appRec)
+	}
+
+	// Partial failure: crtsh 429, certspotter + wayback succeed.
+	f.AddBody(crtshOrigin+"/?output=json&q=%25.example.org", 429, "text/plain", nil)
+	r = e.Run(t.Context(), c.Input{Args: map[string]any{"domain": d}}, f.Env())
+	if !r.OK || !r.Partial || r.Count != 3 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "crtsh") {
+		t.Fatalf("expected partial result on crtsh 429, got %+v", r)
+	}
+}

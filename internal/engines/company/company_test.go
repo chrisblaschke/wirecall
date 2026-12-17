@@ -127,6 +127,49 @@ func TestPardotAndWorkspaceLabels(t *testing.T) {
 	}
 }
 
+func TestTechHeadersPathsDOMAndPreconnect(t *testing.T) {
+	htmlBody := `<!doctype html><html><head>
+		<link rel="preconnect" href="https://b.stripecdn.com">
+		<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/pkg/index.js">
+		<link rel="stylesheet" href="/_next/static/css/app.css">
+		<script src="/_astro/client.js"></script>
+	</head><body>
+		<div id="__next" data-reactroot="" hx-get="/items" x-data="{open:false}" ng-version="18.0.0">
+			<p>We write about Fastly, Netlify, Akamai, SvelteKit, and Vue.js in plain text.</p>
+		</div>
+	</body></html>`
+	f := nettest.New().AddResponse("GET", "https://example.com/", &c.HTTPResponse{
+		Status: 200,
+		Header: map[string][]string{
+			"Content-Type": {"text/html; charset=utf-8"},
+			"Server":       {"cloudflare"},
+			"CF-Ray":       {"8a1b2c3d-DFW"},
+			"X-Vercel-Id":  {"iad1::abc"},
+			"X-Powered-By": {"Next.js"},
+		},
+		Body: []byte(htmlBody),
+	})
+	r := run(t, f, "tech", map[string]any{"url": "example.com", "pages": 1})
+	var names []string
+	for _, item := range r.Items {
+		sig := item.(c.TechSignal)
+		if len(sig.Evidence) == 0 {
+			t.Fatalf("signal without evidence: %+v", sig)
+		}
+		names = append(names, sig.Name)
+	}
+	for _, want := range []string{"Cloudflare", "Vercel", "Next.js", "Astro", "React", "HTMX", "Alpine.js", "Angular", "Stripe", "jsDelivr"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("missing expected tech %q in %v", want, names)
+		}
+	}
+	for _, forbidden := range []string{"Fastly", "Netlify", "Akamai", "SvelteKit", "Vue.js"} {
+		if slices.Contains(names, forbidden) {
+			t.Errorf("false positive from body text: %q in %v", forbidden, names)
+		}
+	}
+}
+
 func TestEnrichSelective(t *testing.T) {
 	f := nettest.New().AddHTML("https://example.com/", `<script type="application/ld+json">{"@type":"Organization","name":"Example","logo":"/logo.png","sameAs":["https://www.linkedin.com/company/example","https://github.com/example"]}</script>`).
 		AddHTML("https://example.com/about", `<script type="application/ld+json">{"@type":"Person","name":"Alex Example","jobTitle":"Designer"}</script>`).

@@ -14,18 +14,72 @@ import (
 )
 
 // Original MIT-licensed rules for public products. Match asset domains on a
-// label boundary, never on page text. No version or vulnerability inference.
+// label boundary, HTTP response headers, asset paths, and DOM attributes —
+// never on page text. No version or vulnerability inference.
 //
 //go:embed fingerprints.json
 var ruleData []byte
 
 type rule struct{ Name, Category, Kind, Value string }
 
-var rules []rule
+type headerRule struct {
+	rule
+	header  string
+	pattern string // "*" means header presence
+}
+
+type attrPrefixRule struct {
+	rule
+	prefix string
+}
+
+var (
+	rules          []rule
+	assetRules     []rule
+	pathRules      []rule
+	generatorRules []rule
+	mxRules        []rule
+	headerRules    map[string][]headerRule // lower header name -> rules
+	domIDRules     map[string][]rule       // lower id value -> rules
+	domAttrRules   map[string][]rule       // lower attr name -> rules
+	domAttrPrefix  []attrPrefixRule
+)
 
 func init() {
 	if err := json.Unmarshal(ruleData, &rules); err != nil {
 		panic(err)
+	}
+	headerRules = map[string][]headerRule{}
+	domIDRules = map[string][]rule{}
+	domAttrRules = map[string][]rule{}
+	for _, r := range rules {
+		switch r.Kind {
+		case "asset":
+			assetRules = append(assetRules, r)
+		case "path":
+			r.Value = strings.ToLower(r.Value)
+			pathRules = append(pathRules, r)
+		case "generator":
+			generatorRules = append(generatorRules, r)
+		case "mx":
+			mxRules = append(mxRules, r)
+		case "header":
+			hdr, pat, ok := strings.Cut(strings.ToLower(r.Value), ":")
+			if ok && hdr != "" {
+				headerRules[hdr] = append(headerRules[hdr], headerRule{rule: r, header: hdr, pattern: pat})
+			}
+		case "dom":
+			lower := strings.ToLower(r.Value)
+			if id, ok := strings.CutPrefix(lower, "id="); ok && id != "" {
+				domIDRules[id] = append(domIDRules[id], r)
+			} else if attr, ok := strings.CutPrefix(lower, "attr="); ok && attr != "" {
+				if pfx, wild := strings.CutSuffix(attr, "*"); wild {
+					domAttrPrefix = append(domAttrPrefix, attrPrefixRule{rule: r, prefix: pfx})
+				} else {
+					domAttrRules[attr] = append(domAttrRules[attr], r)
+				}
+			}
+		}
 	}
 }
 
@@ -43,38 +97,125 @@ func (s *signals) add(r rule, ev c.Evidence) {
 	}
 	*s = append(*s, c.TechSignal{Name: r.Name, Category: r.Category, Confidence: .9, Evidence: []c.Evidence{ev}})
 }
+
 func suffix(host, domain string) bool { return host == domain || strings.HasSuffix(host, "."+domain) }
-func (s *signals) page(doc *htmlx.Node, target string) {
-	for _, n := range doc.Find("script[src],link[href],iframe[src],meta[name]") {
-		var host, generator string
-		if n.Tag == "meta" {
-			name, _ := n.Attr("name")
-			if !strings.EqualFold(name, "generator") {
-				continue
-			}
-			generator, _ = n.Attr("content")
-		} else {
-			raw, _ := n.Attr("src")
-			if n.Tag == "link" {
-				rel, _ := n.Attr("rel")
-				if !strings.EqualFold(rel, "stylesheet") {
-					continue
-				}
-				raw, _ = n.Attr("href")
-			}
-			u, err := url.Parse(raw)
-			if err != nil {
-				continue
-			}
-			host = strings.ToLower(u.Hostname())
+
+func linkAssetRel(rel string) bool {
+	for tok := range strings.FieldsSeq(strings.ToLower(rel)) {
+		switch tok {
+		case "stylesheet", "preconnect", "dns-prefetch", "preload", "modulepreload":
+			return true
 		}
-		for _, r := range rules {
-			if r.Kind == "asset" && suffix(host, r.Value) || r.Kind == "generator" && strings.HasPrefix(strings.ToLower(generator), strings.ToLower(r.Value)) {
-				s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
+	}
+	return false
+}
+
+func (s *signals) headers(hdrs map[string][]string, target string) {
+	for name, vals := range hdrs {
+		candidates := headerRules[strings.ToLower(name)]
+		if len(candidates) == 0 || len(vals) == 0 {
+			continue
+		}
+		for _, hr := range candidates {
+			for _, v := range vals {
+				if hr.pattern == "*" || strings.Contains(strings.ToLower(v), hr.pattern) {
+					s.add(hr.rule, evidence("header", hr.Value, "directed", target, c.MethodPattern))
+					break
+				}
 			}
 		}
 	}
 }
+
+func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string) {
+	if len(hdrs) > 0 {
+		s.headers(hdrs, target)
+	}
+	if doc == nil {
+		return
+	}
+	var visit func(*htmlx.Node)
+	visit = func(n *htmlx.Node) {
+		if n.Type == htmlx.ElementNode {
+			var srcAttr, hrefAttr, relAttr, metaName, metaContent string
+			for _, a := range n.Attrs {
+				switch a.Key {
+				case "id":
+					if matched := domIDRules[strings.ToLower(a.Val)]; len(matched) > 0 {
+						for _, r := range matched {
+							s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
+						}
+					}
+				case "src":
+					srcAttr = a.Val
+				case "href":
+					hrefAttr = a.Val
+				case "rel":
+					relAttr = a.Val
+				case "name":
+					metaName = a.Val
+				case "content":
+					metaContent = a.Val
+				}
+				if matched := domAttrRules[a.Key]; len(matched) > 0 {
+					for _, r := range matched {
+						s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
+					}
+				}
+				for _, pr := range domAttrPrefix {
+					if strings.HasPrefix(a.Key, pr.prefix) {
+						s.add(pr.rule, evidence("dom", pr.Value, "directed", target, c.MethodHTML))
+					}
+				}
+			}
+			switch n.Tag {
+			case "meta":
+				if strings.EqualFold(metaName, "generator") && metaContent != "" {
+					genLower := strings.ToLower(metaContent)
+					for _, r := range generatorRules {
+						if strings.HasPrefix(genLower, strings.ToLower(r.Value)) {
+							s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
+						}
+					}
+				}
+			case "script", "iframe":
+				if srcAttr != "" {
+					s.matchAssetURL(srcAttr, target)
+				}
+			case "link":
+				if hrefAttr != "" && linkAssetRel(relAttr) {
+					s.matchAssetURL(hrefAttr, target)
+				}
+			}
+		}
+		for _, child := range n.Children {
+			visit(child)
+		}
+	}
+	visit(doc)
+}
+
+func (s *signals) matchAssetURL(raw, target string) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return
+	}
+	if host := strings.ToLower(u.Hostname()); host != "" {
+		for _, r := range assetRules {
+			if suffix(host, r.Value) {
+				s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
+			}
+		}
+	}
+	if path := strings.ToLower(u.Path); path != "" {
+		for _, r := range pathRules {
+			if strings.Contains(path, r.Value) {
+				s.add(r, evidence("path", r.Value, "directed", target, c.MethodHTML))
+			}
+		}
+	}
+}
+
 func mailQueries(domain string) []c.DNSQuery {
 	domain = strings.TrimPrefix(domain, "www.")
 	return []c.DNSQuery{{Type: "MX", Name: domain}, {Type: "TXT", Name: domain}, {Type: "TXT", Name: "_dmarc." + domain}}
@@ -104,8 +245,8 @@ func mail(ctx context.Context, env c.Env, domain string) mailInfo {
 		}
 		for _, mx := range a.MX {
 			host := strings.TrimSuffix(strings.ToLower(mx.Host), ".")
-			for _, rule := range rules {
-				if rule.Kind != "mx" || !suffix(host, rule.Value) {
+			for _, rule := range mxRules {
+				if !suffix(host, rule.Value) {
 					continue
 				}
 				if info.provider == "" {
@@ -146,7 +287,7 @@ func tech(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	home, err := get(ctx, env, "directed", u.String())
 	if err == nil {
 		doc := htmlx.Parse(home.Body, home.Get("Content-Type"))
-		found.page(doc, home.FinalURL)
+		found.page(doc, home.Header, home.FinalURL)
 		pages := min(max(in.Int("pages", 5), 1), 5)
 		seen := map[string]bool{home.FinalURL: true, u.String(): true}
 		var links []string
@@ -163,8 +304,13 @@ func tech(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		}
 		responses := make([]*c.HTTPResponse, len(links))
 		errs := make([]error, len(links))
+		slots := make(chan struct{}, 4)
 		for i, l := range links {
-			wg.Go(func() { responses[i], errs[i] = get(ctx, env, "directed", l) })
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				responses[i], errs[i] = get(ctx, env, "directed", l)
+			})
 		}
 		wg.Wait()
 		for i, p := range responses {
@@ -172,7 +318,7 @@ func tech(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 				r.Warn(errs[i].Error(), true)
 				continue
 			}
-			found.page(htmlx.Parse(p.Body, p.Get("Content-Type")), p.FinalURL)
+			found.page(htmlx.Parse(p.Body, p.Get("Content-Type")), p.Header, p.FinalURL)
 		}
 	} else {
 		wg.Wait()

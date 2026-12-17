@@ -29,7 +29,7 @@ Direct public `linkedin` requests use a standard desktop Chrome `User-Agent` wit
 | `web scrape`, `links`, `map` | Requested public sites, supported document rewrites, robots files, sitemaps and in-scope pages. | HTML is parsed without a JavaScript runtime. Respect site terms and crawl rules. |
 | `social hn`, `news`, `youtube`, `bluesky` | HN Algolia and Firebase, Google News RSS, GDELT, YouTube and Bluesky. Search terms, timestamps, public IDs and filters. | Availability depends on current public access. Deduplicate syndicated headlines. |
 | `social reddit` | Search indexes receive a Reddit-restricted query. | Indexed references only. Reddit [announced the end of anonymous JSON endpoints in May 2026](https://reddit.com/r/modnews/comments/1tq9vxo/protecting_communities_from_scrapers_and_platform). |
-| `seo audit`, `headers`, `dns` | Public pages, TLS metadata, DNS records, optional Google, Cloudflare or Quad9 DNS-over-HTTPS. | Point-in-time diagnostics. A score is not a search ranking or a security assessment. |
+| `seo audit`, `headers`, `dns`, `subdomains` | Public pages, TLS metadata, DNS records, Certificate Transparency logs (crt.sh, Certspotter), Wayback CDX, optional Google, Cloudflare or Quad9 DNS-over-HTTPS. | Point-in-time diagnostics. CT logs and archive records reflect historical issuance and are not an active host inventory without `--resolve`. |
 
 ## Public API catalog
 

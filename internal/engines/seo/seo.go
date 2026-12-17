@@ -33,6 +33,18 @@ func (e Engine) Spec() c.EngineSpec {
 	case "headers":
 		s.Summary = "Review publishing and security headers for a page"
 		s.Args = []c.ArgSpec{{Name: "tls", Kind: c.ArgBool, Help: "Include the negotiated TLS connection"}, {Name: "chain", Kind: c.ArgBool, Help: "Show redirect hops"}}
+	case "subdomains":
+		s.Summary = "Discover public subdomains from certificate transparency logs and web archives"
+		arg.Name = "domain"
+		arg.Help = "Domain to inspect"
+		arg.Target = c.TargetDomain
+		sample = "example.com"
+		s.DefaultLimit = 100
+		s.MaxLimit = 500
+		s.MaxRequests = 60
+		s.Sources = subdomainSources
+		s.Directed = c.DirectedSpec{Scope: c.ScopeSameSite, DNS: true}
+		s.Args = []c.ArgSpec{{Name: "resolve", Kind: c.ArgBool, Help: "Resolve discovered subdomains via DNS (A/AAAA)"}}
 	}
 	s.Args = append([]c.ArgSpec{arg}, s.Args...)
 	s.MCP = &c.MCPSpec{Tool: "seo_" + e.Kind, Title: s.Name(), Description: s.Summary, ReadOnly: true, OpenWorld: true}
@@ -60,6 +72,24 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 			if src.ID == in.String("doh") {
 				p.Targets = append(p.Targets, c.PlannedAction{Class: c.ClassFixed, Source: src.ID, Kind: c.EventHTTP, Method: "GET", Target: src.Origins[0], Sends: src.Sends})
 			}
+		}
+		return p, nil
+	}
+	if e.Kind == "subdomains" {
+		domain, err := subdomainHost(in)
+		if err != nil {
+			return p, err
+		}
+		for _, src := range s.Sources {
+			if in.UseSource(src) {
+				p.Targets = append(p.Targets, c.PlannedAction{Class: c.ClassFixed, Source: src.ID, Kind: c.EventHTTP, Method: "GET", Target: src.Origins[0], Sends: src.Sends})
+			}
+		}
+		if len(p.Targets) == 0 {
+			return p, c.UsageError("no enabled subdomain sources")
+		}
+		if in.Bool("resolve", false) {
+			p.Targets = append(p.Targets, c.PlannedAction{Class: c.ClassDirected, Kind: c.EventDNS, QType: "A/AAAA", Source: "directed", Target: "*." + domain, Sends: []string{"discovered subdomain names"}})
 		}
 		return p, nil
 	}
@@ -104,6 +134,10 @@ func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 	}
 	if e.Kind == "dns" {
 		dns(ctx, env, in, &r)
+		return r
+	}
+	if e.Kind == "subdomains" {
+		subdomains(ctx, env, in, &r)
 		return r
 	}
 	if e.Kind == "audit" {
