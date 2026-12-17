@@ -136,6 +136,14 @@ type PageLink struct {
 	Status   int    `json:"status,omitempty"` // filled by --check
 }
 
+// Page.Blocked values for upstream refusals and client-side shells.
+const (
+	BlockedChallengeRequired = "challenge_required"
+	BlockedWalled            = "walled"
+	BlockedJSShell           = "js_shell"
+	BlockedRateLimited       = "rate_limited"
+)
+
 // Page is a scraped document. Content is in Format (markdown|text|html|json).
 type Page struct {
 	URL         string              `json:"url"`
@@ -157,7 +165,7 @@ type Page struct {
 	Links       []PageLink          `json:"links,omitempty"`
 	Removed     map[string]int      `json:"removed,omitempty"` // sanitizer counts
 	Truncated   bool                `json:"truncated,omitempty"`
-	Blocked     string              `json:"blocked,omitempty"` // challenge|walled|js_shell
+	Blocked     string              `json:"blocked,omitempty"` // challenge_required|walled|js_shell|rate_limited
 }
 
 // Email verdicts.

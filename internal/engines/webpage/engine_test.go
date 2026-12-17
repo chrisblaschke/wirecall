@@ -178,3 +178,66 @@ func TestLinks(t *testing.T) {
 		t.Fatal(res, f.URLs())
 	}
 }
+
+func TestChallengeRequiredAndNormalArticle(t *testing.T) {
+	// Positive challenge sets Blocked=challenge_required and fails fast.
+	f := nettest.New().AddBody(seed+"cf", 200, "text/html", []byte(`<!doctype html><html><head><title>Just a moment...</title></head><body><div class="cf-turnstile"></div></body></html>`)).
+		AddBody(seed+"dd", 200, "text/html", []byte(`<!doctype html><html><body><iframe src="https://geo.captcha-delivery.com/captcha/"></iframe></body></html>`)).
+		AddBody(seed+"article", 200, "text/html", []byte(`<!doctype html><html><head><title>Understanding Bot Challenges</title></head><body><article><h1>Understanding Bot Challenges</h1><p>Sites frequently deploy Cloudflare Turnstile, DataDome, PerimeterX, Akamai, AWS WAF, and Imperva CAPTCHA checks to filter automated traffic.</p></article></body></html>`))
+
+	page, err := Read(t.Context(), f, contracts.HTTPRequest{Source: "directed", URL: seed + "cf"}, contracts.Input{})
+	if err == nil || page.Blocked != contracts.BlockedChallengeRequired || !strings.Contains(err.Error(), "challenge_required") {
+		t.Fatalf("expected challenge_required, got page=%+v err=%v", page, err)
+	}
+	res := Scrape.Run(t.Context(), contracts.Input{Args: map[string]any{"url": seed + "dd"}}, f.Env())
+	if res.OK || res.ExitCode() != contracts.ExitUpstreamRefused || !strings.Contains(res.Error.Message, "challenge_required") || !strings.Contains(res.Error.Message, "datadome") {
+		t.Fatalf("expected datadome challenge_required, got %+v %v", res, res.Error)
+	}
+	// Normal article mentioning Cloudflare/CAPTCHA must succeed.
+	res = Scrape.Run(t.Context(), contracts.Input{Args: map[string]any{"url": seed + "article"}}, f.Env())
+	if !res.OK || res.Count != 1 {
+		t.Fatalf("false positive on normal article: %+v %v", res, res.Error)
+	}
+	p := res.Items[0].(contracts.Page)
+	if p.Blocked != "" || !strings.Contains(p.Content, "Understanding Bot Challenges") {
+		t.Fatalf("unexpected article page: %+v", p)
+	}
+}
+
+func TestScrapeFeedsAndNonFeedXML(t *testing.T) {
+	rss := `<?xml version="1.0"?><rss version="2.0"><channel><title>HN</title><link>https://example.org/</link><description>Tech news</description><pubDate>2026-12-17</pubDate><item><title>Story One</title><link>https://example.org/story-1</link><pubDate>2026-12-17</pubDate><description>&lt;p&gt;Great &lt;b&gt;story&lt;/b&gt;&lt;/p&gt;</description></item></channel></rss>`
+	atom := `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Go Blog</title><subtitle>Official blog</subtitle><link rel="alternate" href="https://example.org/blog"/><updated>2026-12-01</updated><entry><title>Go 1.26</title><link href="/blog/go1.26"/><published>2026-12-01</published><summary>Release notes</summary></entry></feed>`
+	nonFeed := `<?xml version="1.0"?><note><to>Ada</to><body>Plain XML fallback</body></note>`
+
+	f := nettest.New().
+		AddBody(seed+"rss", 200, "application/rss+xml; charset=utf-8", []byte(rss)).
+		AddBody(seed+"atom", 200, "application/atom+xml", []byte(atom)).
+		AddBody(seed+"note.xml", 200, "application/xml", []byte(nonFeed))
+
+	res := Scrape.Run(t.Context(), contracts.Input{Args: map[string]any{"url": seed + "rss"}}, f.Env())
+	if !res.OK || res.Count != 1 {
+		t.Fatalf("rss scrape failed: %+v %v", res, res.Error)
+	}
+	p := res.Items[0].(contracts.Page)
+	if p.Title != "HN" || p.Description != "Tech news" || p.Published != "2026-12-17" || len(p.Links) != 2 || !strings.Contains(p.Content, "[Story One](https://example.org/story-1)") || strings.Contains(p.Content, "<rss") {
+		t.Fatalf("unexpected rss page: %+v", p)
+	}
+
+	res = Scrape.Run(t.Context(), contracts.Input{Args: map[string]any{"url": seed + "atom", "as": "text"}}, f.Env())
+	if !res.OK || res.Count != 1 {
+		t.Fatalf("atom scrape failed: %+v %v", res, res.Error)
+	}
+	p = res.Items[0].(contracts.Page)
+	if p.Title != "Go Blog" || p.Published != "2026-12-01" || !strings.Contains(p.Content, "Go 1.26") || !strings.Contains(p.Content, "https://example.org/blog/go1.26") {
+		t.Fatalf("unexpected atom page: %+v", p)
+	}
+
+	res = Scrape.Run(t.Context(), contracts.Input{Args: map[string]any{"url": seed + "note.xml"}}, f.Env())
+	if !res.OK || res.Count != 1 {
+		t.Fatalf("non-feed xml failed: %+v %v", res, res.Error)
+	}
+	p = res.Items[0].(contracts.Page)
+	if !strings.Contains(p.Content, "Plain XML fallback") {
+		t.Fatalf("expected raw XML fallback, got: %+v", p)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,33 +23,35 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 	if r == nil {
 		return fmt.Errorf("empty HTTP response")
 	}
-	var body string
-	mime := strings.ToLower(r.Get("Content-Type"))
-	if mime == "" || strings.Contains(mime, "html") || bytes.HasPrefix(bytes.TrimSpace(r.Body), []byte("<!DOCTYPE html")) {
-		body = strings.ToLower(string(r.Body[:min(len(r.Body), 128<<10)]))
-	}
-	var kind contracts.NetErrKind
+	retry, _ := strconv.Atoi(r.Get("Retry-After"))
 	switch {
 	case r.Status == 429 || r.Status == 999:
-		kind = contracts.ErrRateLimited
-	case r.Status == 401 || r.Status == 407 || contains(body, "sign in to continue", "log in to continue",
-		"login required</title>", "<title>sign in</title>", "<title>log in</title>", "<title>login</title>"):
-		kind = contracts.ErrWalled
-	case r.Status == 403 || r.Status == 202 || r.Get("Cf-Mitigated") == "challenge" || contains(body, "anomaly.js", "anomaly-modal", "challenge-form",
-		"g-recaptcha", "h-captcha", "verify you are a human", "cf-chl-", "cf-turnstile", "/cdn-cgi/challenge-platform/",
-		"<title>just a moment", "<title>access denied", "verify you are human", "<title>captcha", "unusual traffic from your computer"):
-		kind = contracts.ErrChallenge
+		return &contracts.NetError{Kind: contracts.ErrRateLimited, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
+	case r.Status == 401 || r.Status == 407:
+		return &contracts.NetError{Kind: contracts.ErrWalled, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
 	case r.Status == 404 || r.Status == 410:
 		d := contracts.NotFoundError("page not found")
 		d.StatusCode = r.Status
 		return d
-	case r.Status < 200 || r.Status >= 300:
-		kind = contracts.ErrUnreachable
-	default:
-		return nil
 	}
-	retry, _ := strconv.Atoi(r.Get("Retry-After"))
-	return &contracts.NetError{Kind: kind, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
+	if match, ok := htmlx.DetectChallenge(r.Status, r.Header, r.Body); ok {
+		return &contracts.NetError{
+			Kind:       contracts.ErrChallenge,
+			Status:     r.Status,
+			RetryAfter: retry,
+			Msg:        fmt.Sprintf("challenge_required (%s, HTTP %d)", match.Provider, r.Status),
+		}
+	}
+	if htmlx.DetectWalled(r.Status, r.Header, r.Body) {
+		return &contracts.NetError{Kind: contracts.ErrWalled, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
+	}
+	if r.Status == 403 || r.Status == 202 {
+		return &contracts.NetError{Kind: contracts.ErrChallenge, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("challenge_required (HTTP %d)", r.Status)}
+	}
+	if r.Status < 200 || r.Status >= 300 {
+		return &contracts.NetError{Kind: contracts.ErrUnreachable, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
+	}
+	return nil
 }
 
 func contains(s string, items ...string) bool {
@@ -84,18 +87,31 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 	}
 	if err != nil {
 		if e, ok := err.(*contracts.NetError); ok && e.ExitCode() == contracts.ExitUpstreamRefused {
-			p.Blocked = string(e.Kind)
+			if e.Kind == contracts.ErrChallenge {
+				p.Blocked = contracts.BlockedChallengeRequired
+			} else {
+				p.Blocked = string(e.Kind)
+			}
 		}
 		return p, err
 	}
 	data := r.Body
 	mime, _, _ := strings.Cut(strings.ToLower(p.ContentType), ";")
+	mime = strings.TrimSpace(mime)
 	if req.Source == "rewrite.stack" {
 		data, err = stackBody(data)
 		if err != nil {
 			return p, err
 		}
 		mime = "text/html"
+	}
+	if htmlx.LooksLikeFeed(mime, data) {
+		if feed, ok := htmlx.ParseFeed(data, p.FinalURL, 200); ok {
+			if err := renderFeed(&p, feed); err != nil {
+				return p, err
+			}
+			return finalizePage(p, in)
+		}
 	}
 	switch {
 	case mime == "text/html" || mime == "application/xhtml+xml" || mime == "" && bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")):
@@ -114,6 +130,10 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 	default:
 		return p, fmt.Errorf("unsupported content type %q", mime)
 	}
+	return finalizePage(p, in)
+}
+
+func finalizePage(p contracts.Page, in contracts.Input) (contracts.Page, error) {
 	if q := in.String("objective"); q != "" {
 		p.Excerpt = textx.Excerpt(p.Content, q, min(1800, in.Int("max-chars", 40000)))
 	}
@@ -128,6 +148,47 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 		p.Content = clipped
 	}
 	return p, nil
+}
+
+func renderFeed(p *contracts.Page, feed htmlx.Feed) error {
+	p.Title = feed.Title
+	p.Description = feed.Description
+	p.Published = feed.Published
+	var baseHost string
+	if u, err := url.Parse(p.FinalURL); err == nil {
+		baseHost = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	seen := map[string]bool{}
+	addLink := func(raw, text string) {
+		if raw == "" || seen[raw] {
+			return
+		}
+		seen[raw] = true
+		var internal bool
+		if u, err := url.Parse(raw); err == nil {
+			internal = baseHost != "" && strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") == baseHost
+		}
+		p.Links = append(p.Links, contracts.PageLink{URL: raw, Text: text, Internal: internal})
+	}
+	addLink(feed.Link, feed.Title)
+	for _, it := range feed.Items {
+		addLink(it.Link, it.Title)
+	}
+	switch p.Format {
+	case "text":
+		p.Content = feed.Text()
+	case "html":
+		p.Content = feed.HTML()
+	case "json":
+		body, err := json.Marshal(feed)
+		if err != nil {
+			return err
+		}
+		p.Content = string(body)
+	default:
+		p.Content = feed.Markdown()
+	}
+	return nil
 }
 
 func stackBody(data []byte) ([]byte, error) {
