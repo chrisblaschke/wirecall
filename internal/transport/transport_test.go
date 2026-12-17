@@ -42,7 +42,7 @@ func spec(d contracts.DirectedSpec, origins ...string) contracts.EngineSpec {
 
 // session builds a traced session whose DNS answers ip for every name and
 // whose dials all land on srv, so policy runs exactly as in production.
-func session(t *testing.T, sp contracts.EngineSpec, target string, srv *httptest.Server, ip string) *Session {
+func session(t testing.TB, sp contracts.EngineSpec, target string, srv *httptest.Server, ip string) *Session {
 	t.Helper()
 	s, err := New(Options{Spec: sp, Input: contracts.Input{Args: map[string]any{"target": target}}, MaxRequests: 50, TraceNet: true})
 	if err != nil {
@@ -347,7 +347,7 @@ func TestLocalBackend(t *testing.T) {
 	defer srv.Close()
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("other loopback port reached") }))
 	defer other.Close()
-	backend, err := config.ParseSearchURL(srv.URL, false)
+	backend, err := config.ParseSearchURL(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,6 @@ func TestSMTPNoMailHost(t *testing.T) {
 	s.lookup = func(context.Context, string) ([]netip.Addr, error) {
 		return nil, &net.DNSError{Err: "server misbehaving", IsTemporary: true}
 	}
-	delete(s.ipCache, "nowhere-at-all.com")
 	if res, _ := s.ProbeSMTP(t.Context(), contracts.SMTPProbe{Domain: "nowhere-at-all.com", Recipients: []string{"jane@nowhere-at-all.com"}}); res.Reason != "smtp_unreachable" {
 		t.Fatalf("SERVFAIL: %q", res.Reason)
 	}
@@ -780,12 +779,12 @@ func TestPort25DownOnlyOnTimeout(t *testing.T) {
 
 // F-11: the per-host table stays bounded and never evicts a host in use.
 func TestHostTableBounded(t *testing.T) {
-	held, err := acquire(t.Context(), "held.example")
+	held, err := acquire(t.Context(), "held.example", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range 3 * maxHosts {
-		release, err := acquire(t.Context(), fmt.Sprintf("h%d.example", i))
+		release, err := acquire(t.Context(), fmt.Sprintf("h%d.example", i), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -826,7 +825,7 @@ func TestFlightIsolation(t *testing.T) {
 	for {
 		s.mu.Lock()
 		n := 0
-		for _, f := range s.flights {
+		for _, f := range s.httpCache {
 			n = f.waiters
 		}
 		s.mu.Unlock()

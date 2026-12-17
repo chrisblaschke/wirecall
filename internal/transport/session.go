@@ -6,6 +6,7 @@
 // File map:
 //   - session.go  Options, New, scope state, Summary, Close
 //   - http.go     Fetch: classification, redirects, body caps
+//   - flight.go   per-session HTTP and DNS request sharing
 //   - dial.go     the dial chokepoint, concurrency and pacing
 //   - dns.go      Resolve over the pure-Go resolver, plus DoH
 //   - smtp.go     ProbeSMTP (EHLO, MAIL FROM:<>, RCPT, RSET, QUIT only)
@@ -20,7 +21,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -73,11 +73,12 @@ type Session struct {
 	chainUsed map[string]bool // seeds whose first redirect chain has run
 	dnsNames  map[string]bool // MX/CNAME/NS/SRV targets seen this session
 	dnsIPs    map[string]bool // addresses seen, for PTR
-	ipCache   map[string][]netip.Addr
+	ipCache   flights[string, []netip.Addr]
+	dnsCache  flights[contracts.DNSQuery, contracts.DNSAnswer]
 	corpus    []string // fixed response text, kept only when discovery is allowed
 	seen      map[string]bool
 	discLeft  int
-	flights   map[string]*flight
+	httpCache flights[httpKey, *contracts.HTTPResponse]
 	trace     []contracts.NetEvent
 	summary   contracts.NetworkSummary
 }
@@ -87,8 +88,10 @@ func New(o Options) (*Session, error) {
 	s := &Session{
 		o: o, fixed: map[string][]string{},
 		seeds: map[string]bool{}, chainUsed: map[string]bool{}, dnsNames: map[string]bool{},
-		dnsIPs: map[string]bool{}, ipCache: map[string][]netip.Addr{}, seen: map[string]bool{},
-		flights: map[string]*flight{},
+		dnsIPs: map[string]bool{}, seen: map[string]bool{},
+		ipCache:   make(flights[string, []netip.Addr]),
+		dnsCache:  make(flights[contracts.DNSQuery, contracts.DNSAnswer]),
+		httpCache: make(flights[httpKey, *contracts.HTTPResponse]),
 	}
 	for _, src := range o.Spec.Sources {
 		s.fixed[src.ID] = src.Origins
@@ -124,20 +127,18 @@ func New(o Options) (*Session, error) {
 }
 
 // addSeed adds a host to directed scope. Same-site scope stores the site.
-// A single-label host (a TLD such as "com", or "localhost") is never a
-// seed: same-site scope would admit every name under it. A seed learned
-// from a redirect must also be a name, not an address. It reports whether
-// the host was added. Caller holds mu (or owns s exclusively).
+// A public suffix cannot be a seed, and a redirect cannot seed an address.
+// Caller holds mu (or owns s exclusively).
 func (s *Session) addSeed(host string, learned bool) bool {
-	_, ipErr := netip.ParseAddr(host)
-	if ipErr == nil && learned {
+	root := site(host)
+	if root == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); learned && err == nil {
 		return false
 	}
 	if s.o.Spec.Directed.Scope == contracts.ScopeSameSite {
-		host = site(host)
-	}
-	if ipErr != nil && !strings.Contains(host, ".") {
-		return false
+		host = root
 	}
 	s.seeds[host] = true
 	return true
@@ -145,10 +146,11 @@ func (s *Session) addSeed(host string, learned bool) bool {
 
 // seedFor returns the seed that puts host in directed scope, or "".
 func (s *Session) seedFor(host string) string {
-	for seed := range s.seeds {
-		if host == seed || (s.o.Spec.Directed.Scope == contracts.ScopeSameSite && withinSite(host, seed)) {
-			return seed
-		}
+	if s.o.Spec.Directed.Scope == contracts.ScopeSameSite {
+		host = site(host)
+	}
+	if s.seeds[host] {
+		return host
 	}
 	return ""
 }
@@ -160,7 +162,7 @@ func (s *Session) dnsInScope(name string) bool {
 		return true
 	}
 	for seed := range s.seeds {
-		if withinSite(name, site(seed)) {
+		if withinSite(name, seed) {
 			return true
 		}
 	}
@@ -185,6 +187,9 @@ func (s *Session) take() error {
 func (s *Session) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	clear(s.httpCache)
+	clear(s.ipCache)
+	clear(s.dnsCache)
 	s.mu.Unlock()
 	s.client.CloseIdleConnections()
 	return nil

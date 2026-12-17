@@ -60,7 +60,7 @@ func TestParseSearchURL(t *testing.T) {
 		"ax0s+http://[::1]:8890":               {Kind: SearchAx0s, Origin: "http://[::1]:8890", Loopback: true},
 		"ax0s+https://127.8.9.10":              {Kind: SearchAx0s, Origin: "https://127.8.9.10", Loopback: true},
 	} {
-		got, err := ParseSearchURL(raw, false)
+		got, err := ParseSearchURL(raw)
 		if err != nil || *got != want {
 			t.Errorf("%q: got %+v, %v", raw, got, err)
 		}
@@ -74,14 +74,11 @@ func TestParseSearchURL(t *testing.T) {
 		"http://localhost.evil.example", "http://[::ffff:127.0.0.1]", "http://searx.example.org",
 		"http://127.0.0.1/a/../b",
 	} {
-		if b, err := ParseSearchURL(raw, false); err == nil {
+		if b, err := ParseSearchURL(raw); err == nil {
 			t.Errorf("accepted %q as %+v", raw, b)
 		}
 	}
-	if _, err := ParseSearchURL("http://searx.example.org", true); err == nil {
-		t.Error("remote plain http accepted")
-	}
-	if b, err := ParseSearchURL("https://searx.example.org", true); err != nil || b.Loopback {
-		t.Errorf("remote https with allowRemote: %+v %v", b, err)
+	if _, err := ParseSearchURL("https://searx.example.org"); err == nil || !strings.Contains(err.Error(), "localhost, 127.0.0.0/8 or ::1") {
+		t.Errorf("remote HTTPS must report loopback-only policy: %v", err)
 	}
 }

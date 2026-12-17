@@ -62,7 +62,7 @@ func Load() (Env, error) {
 		return Env{}, errors.New("GITHUB_TOKEN contains whitespace")
 	}
 	if raw := strings.TrimSpace(os.Getenv("WIRECALL_SEARCH_URL")); raw != "" {
-		b, err := ParseSearchURL(raw, false)
+		b, err := ParseSearchURL(raw)
 		if err != nil {
 			return Env{}, fmt.Errorf("WIRECALL_SEARCH_URL: %w", err)
 		}
@@ -94,9 +94,8 @@ func (b SearchBackend) URL(path string) string { return b.Origin + b.BasePath + 
 
 // ParseSearchURL accepts "searxng+http://127.0.0.1:8888", "ax0s+http://[::1]:8890"
 // or a bare "http://localhost:8888" (SearXNG). The host must be loopback
-// (localhost, 127.0.0.0/8 or ::1) unless allowRemote is set, in which case
-// a remote host must use https. Userinfo, query and fragment are rejected.
-func ParseSearchURL(raw string, allowRemote bool) (*SearchBackend, error) {
+// (localhost, 127.0.0.0/8 or ::1). Userinfo, query and fragment are rejected.
+func ParseSearchURL(raw string) (*SearchBackend, error) {
 	kind := SearchSearXNG
 	rest := raw
 	if prefix, after, ok := strings.Cut(raw, "+"); ok && !strings.Contains(prefix, "://") {
@@ -132,20 +131,14 @@ func ParseSearchURL(raw string, allowRemote bool) (*SearchBackend, error) {
 	} else if strings.HasSuffix(u.Host, ":") {
 		return nil, errors.New("empty port")
 	}
-	loopback := isLoopback(host)
-	if !loopback {
-		if !allowRemote {
-			return nil, fmt.Errorf("host %q is not loopback; only a search backend on this machine is allowed", host)
-		}
-		if u.Scheme != "https" {
-			return nil, errors.New("a remote search backend must use https")
-		}
+	if !isLoopback(host) {
+		return nil, fmt.Errorf("host %q is not loopback; use localhost, 127.0.0.0/8 or ::1", host)
 	}
 	base := strings.TrimRight(u.EscapedPath(), "/")
 	if strings.Contains(base, "/../") || strings.HasSuffix(base, "/..") || strings.Contains(base, "/./") {
 		return nil, errors.New("path must not contain dot segments")
 	}
-	return &SearchBackend{Kind: kind, Origin: u.Scheme + "://" + strings.ToLower(u.Host), BasePath: base, Loopback: loopback}, nil
+	return &SearchBackend{Kind: kind, Origin: u.Scheme + "://" + strings.ToLower(u.Host), BasePath: base, Loopback: true}, nil
 }
 
 // isLoopback accepts localhost, canonical dotted-decimal 127.0.0.0/8 and
