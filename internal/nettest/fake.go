@@ -25,10 +25,10 @@ var (
 // each Add method; hooks, when set, run first and win if they return a
 // non-nil response or error.
 type Fake struct {
-	mu     sync.Mutex
-	http   map[string]httpFixture // "METHOD URL"
-	dns    map[string]dnsFixture  // "TYPE name"
-	smtp   map[string]smtpFixture // domain
+	mu            sync.Mutex
+	http          map[string]httpFixture // "METHOD URL"
+	dns           map[string]dnsFixture  // "TYPE name"
+	smtp          map[string]smtpFixture // domain
 	search        map[string][]contracts.SearchHit
 	searchReports map[string]contracts.SearchReport
 	calls         []Call
