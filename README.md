@@ -24,10 +24,10 @@ CGO_ENABLED=0 go build -trimpath -o wirecall ./cmd/wirecall
 
 Put the binary on your `PATH`, or substitute `./wirecall` in the examples below.
 
-Once **v0.2.0 is tagged**, install the pinned version:
+Once **v0.3.0 is tagged**, install the pinned version:
 
 ```sh
-CGO_ENABLED=0 go install github.com/chrisblaschke/wirecall/cmd/wirecall@v0.2.0
+CGO_ENABLED=0 go install github.com/chrisblaschke/wirecall/cmd/wirecall@v0.3.0
 ```
 
 Once [release assets](https://github.com/chrisblaschke/wirecall/releases) are published, verify the archive **before extracting it**. Example for Linux x86-64, in an empty directory:
@@ -35,7 +35,7 @@ Once [release assets](https://github.com/chrisblaschke/wirecall/releases) are pu
 ```sh
 repo=chrisblaschke/wirecall
 archive=wirecall_linux_amd64.tar.gz
-gh release download v0.2.0 -R "$repo" -p "$archive" -p checksums.txt &&
+gh release download v0.3.0 -R "$repo" -p "$archive" -p checksums.txt &&
 gh attestation verify "$archive" --repo "$repo" &&
 grep -F "  $archive" checksums.txt | sha256sum -c - &&
 tar -xzf "$archive"
@@ -96,7 +96,7 @@ wirecall seo dns example.org
 wirecall seo headers https://example.org --tls
 ```
 
-For certificate-transparency or archive host lookups, use `wirecall api run dns.crt_subdomains` or `wirecall api run certspotter.issuances`. [Source guide](docs/SOURCES.md)
+For a domain you manage, `seo subdomains` lists names from public certificate logs and web archives. A historical record does not mean a site is still online. [Source guide](docs/SOURCES.md)
 
 For SEC EDGAR requests set `SEC_EDGAR_USER_AGENT` to your real organization and contact email. GitHub works anonymously within its limits. An optional `GITHUB_TOKEN` raises those limits.
 
@@ -114,6 +114,8 @@ wirecall api search "github"
 wirecall api inspect github.repo
 wirecall api run wikipedia.summary -i '{"title":"Ada_Lovelace"}'
 ```
+
+`web scrape` extracts RSS and Atom entries. Use `--as json` for structured titles, links, dates, authors and summaries in the page’s `content` field. If Wirecall detects an access challenge in the response, it reports `challenge_required` without trying to solve it.
 
 `api browse` is an offline terminal picker. Press `/` to filter, arrows to move and Enter to print a command without executing it. The catalog only supports declared, read-only operations.
 
@@ -191,6 +193,8 @@ wirecall commands --json
 wirecall schema web search
 wirecall help --llm
 ```
+
+Directed same-site requests fail closed. Each seed allows only its own host (after stripping a leading `www.`) and its subdomains. For example, `docs.example.org` permits `api.docs.example.org`, but neither `example.org` nor `shop.example.org`. [Redirect rules](SECURITY.md#runtime-boundary)
 
 `verify --origins` lists the fixed hosts, not user-selected domains or discovered links. `verify --self` and `verify --repo .` check the current source tree against rules R1–R12 and audit `integrations/` and `skills/`. Neither verifies a compiled binary. `--trace-net` makes real requests. Keep traces private.
 

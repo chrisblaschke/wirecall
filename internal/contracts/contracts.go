@@ -15,7 +15,7 @@ package contracts
 
 const (
 	// Version identifies the wirecall release.
-	Version = "0.2.0"
+	Version = "0.3.0"
 	// SchemaVersion identifies the JSON wire format independently of the release.
 	SchemaVersion = "2.0"
 	// ProjectURL is the public home page. It is the only URL literal that may

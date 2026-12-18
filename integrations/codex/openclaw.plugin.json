@@ -2,7 +2,7 @@
   "id": "wirecall",
   "name": "wirecall",
   "description": "Free LinkedIn, people, email, company, web, social and SEO research. Local CLI and MCP server.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "skills": [
     "./skills"
   ],

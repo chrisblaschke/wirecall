@@ -1,4 +1,4 @@
-"""wirecall skill for Hermes Agent (wirecall 0.2.0, MIT License).
+"""wirecall skill for Hermes Agent (wirecall 0.3.0, MIT License).
 
 Load only when the user explicitly asks to use wirecall.
 
@@ -8,7 +8,7 @@ sends no telemetry and never updates itself.
 
 from pathlib import Path
 
-WIRECALL_VERSION = "0.2.0"
+WIRECALL_VERSION = "0.3.0"
 _SKILL = Path(__file__).parent / "skills" / "wirecall" / "SKILL.md"
 
 
