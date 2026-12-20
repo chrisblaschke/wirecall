@@ -49,6 +49,45 @@ func TestFusion(t *testing.T) {
 		t.Fatalf("%+v", ranked)
 	}
 }
+func TestFusionKeepsBestFetchURL(t *testing.T) {
+	const want = "http://www.example.org/A%2FB/?v=2&v=1"
+	hits := Fuse(`"Example"`, []contracts.SearchHit{
+		{URL: "https://example.org/A%2FB?v=2&v=1", Rank: 3, Snippet: "longest snippet", Engine: "yahoo"},
+		{URL: want + "&utm_x=1", Rank: 1, Title: "Example", Engine: "bing"},
+		{URL: "https://example.org/A/B?v=2&v=1", Rank: 2, Title: "Other", Engine: "bing"},
+	})
+	if len(hits) != 2 || hits[0].URL != want || hits[0].Snippet != "longest snippet" || hits[0].Engine != "bing" || len(hits[0].Engines) != 2 {
+		t.Fatal(hits)
+	}
+	const malformed = "https://example.org/x?b=3;a=2&utm_k=x"
+	if got := CanonicalURL(malformed); got != malformed {
+		t.Fatal(got)
+	}
+}
+
+func TestJobIntentPenalty(t *testing.T) {
+	for _, tc := range []struct {
+		query, path string
+		factor      float64
+	}{
+		{"Go JOBS", "jobs/go-jobs", 1},
+		{"hiring go", "jobs/hiring-go", 1},
+		{"go -jobs", "jobs/go", .1},
+		{"go site:jobs.example", "jobs/go", .1},
+		{"jobsite", "jobs/jobsite", .1},
+		{"go jobs", "search/go-jobs", .1},
+		{"go jobs", "crossword-solver/go-jobs", .1},
+		{"go jobs", "jobs/go-jobs?q=go+jobs", .05},
+	} {
+		score := func(path string) float64 {
+			return Fuse(tc.query, []contracts.SearchHit{{URL: "https://example.org/" + path, Title: tc.query, Engine: "bing"}})[0].Score
+		}
+		if got, want := score(tc.path), score("article")*tc.factor; math.Abs(got-want) > 1e-12 {
+			t.Errorf("%s: got %g want %g", tc.path, got, want)
+		}
+	}
+}
+
 func TestExcerpt(t *testing.T) {
 	body := strings.Repeat("history and notes\n", 90) + "Ada Lovelace | London | 1815\n" + strings.Repeat("other facts\n", 90)
 	got := Excerpt(body, "Ada Lovelace London", 400)

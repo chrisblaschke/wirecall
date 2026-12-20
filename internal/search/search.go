@@ -2,6 +2,7 @@ package search
 
 import (
 	"cmp"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -58,9 +59,11 @@ type match struct {
 }
 
 func (m match) result(d *document) Result {
+	n := bits.OnesCount16(m.fields)
+	labels := make([]string, n+bits.OnesCount8(uint8(m.reasons)))
 	r := Result{
 		Operation: d.op, ProviderName: d.providerName, Score: m.score,
-		NoKey: d.noKey, MatchedFields: []string{}, Reasons: []string{},
+		NoKey: d.noKey, MatchedFields: labels[:0:n], Reasons: labels[n:n],
 	}
 	for i, field := range fields {
 		if m.fields&(1<<i) != 0 {
@@ -85,9 +88,26 @@ func (idx *Index) Search(q Query) []Result {
 	}
 	limit = min(limit, 100)
 	text := strings.TrimSpace(q.Text)
-	scores := make([]match, len(idx.docs))
-	best := make([]match, len(idx.docs))
-	var touched []int
+	n := len(idx.docs)
+	if text == "" {
+		// Documents are already in ID order; browse keyless ones first.
+		out := make([]Result, 0, min(n, limit))
+		for _, noKey := range []bool{true, false} {
+			for i := range idx.docs {
+				d := &idx.docs[i]
+				if d.noKey == noKey && q.allows(d) {
+					out = append(out, match{}.result(d))
+					if len(out) == limit {
+						return out
+					}
+				}
+			}
+		}
+		return out
+	}
+	buf := make([]match, 2*n)
+	scores, best := buf[:n], buf[n:]
+	touched := make([]int, 0, n)
 	for _, term := range tokens(text) {
 		idx.expand(term, func(word string, weight float64, why reason) {
 			for _, hit := range idx.postings[word] {
@@ -109,39 +129,28 @@ func (idx *Index) Search(q Query) []Result {
 		}
 		touched = touched[:0]
 	}
-	hits := make([]int, 0, len(idx.docs))
+	hits := touched // scoring is done; reuse the index buffer
 	for i := range idx.docs {
 		d := &idx.docs[i]
 		if !q.allows(d) {
 			continue
 		}
-		if text != "" {
-			m := &scores[i]
-			if strings.EqualFold(d.op.ID, text) {
-				m.score += 100
-				m.fields |= 1
-				m.reasons |= exactID
-			} else if containsFold(d.op.Aliases, text) {
-				m.score += 75
-				m.fields |= 2
-				m.reasons |= exactAlias
-			}
-			if m.score == 0 {
-				continue
-			}
+		m := &scores[i]
+		if strings.EqualFold(d.op.ID, text) {
+			m.score += 100
+			m.fields |= 1
+			m.reasons |= exactID
+		} else if containsFold(d.op.Aliases, text) {
+			m.score += 75
+			m.fields |= 2
+			m.reasons |= exactAlias
+		}
+		if m.score == 0 {
+			continue
 		}
 		hits = append(hits, i)
 	}
 	slices.SortFunc(hits, func(i, j int) int {
-		if text == "" {
-			a, b := &idx.docs[i], &idx.docs[j]
-			if a.noKey != b.noKey {
-				if a.noKey {
-					return -1
-				}
-				return 1
-			}
-		}
 		return cmp.Or(cmp.Compare(scores[j].score, scores[i].score), cmp.Compare(i, j))
 	})
 	hits = hits[:min(limit, len(hits))]

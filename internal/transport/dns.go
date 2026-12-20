@@ -43,12 +43,7 @@ func (s *Session) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.
 	}
 	// Keep system and DoH providers distinct even for the same name/type.
 	q.Name, q.Type = name, qtype
-	result, err := s.dnsCache.do(ctx, s, q, func(ctx context.Context) (contracts.DNSAnswer, error) {
-		if q.DoH != "" {
-			return s.doh(ctx, q.DoH, q.Name, q.Type)
-		}
-		return s.resolveSystem(ctx, q)
-	}, nil)
+	result, err := s.resolveCached(ctx, q, true)
 	if result.Name == "" {
 		return ans, err
 	}
@@ -58,11 +53,24 @@ func (s *Session) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.
 	return result, err
 }
 
-func (s *Session) resolveSystem(ctx context.Context, q contracts.DNSQuery) (contracts.DNSAnswer, error) {
+// resolveCached takes a normalized, authorized query. SMTP has already
+// spent its request, even when it leads the system MX lookup.
+func (s *Session) resolveCached(ctx context.Context, q contracts.DNSQuery, charge bool) (contracts.DNSAnswer, error) {
+	return s.dnsCache.do(ctx, s, q, func(ctx context.Context) (contracts.DNSAnswer, error) {
+		if q.DoH != "" {
+			return s.doh(ctx, q.DoH, q.Name, q.Type)
+		}
+		return s.resolveSystem(ctx, q, charge)
+	}, nil)
+}
+
+func (s *Session) resolveSystem(ctx context.Context, q contracts.DNSQuery, charge bool) (contracts.DNSAnswer, error) {
 	ans := contracts.DNSAnswer{Name: q.Name, Type: q.Type}
 	ev := contracts.NetEvent{Kind: contracts.EventDNS, Class: contracts.ClassDirected, QType: q.Type, Name: q.Name}
-	if err := s.take(); err != nil {
-		return ans, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
+	if charge {
+		if err := s.take(); err != nil {
+			return ans, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
+		}
 	}
 	start := time.Now()
 	err := s.query(ctx, &ans)

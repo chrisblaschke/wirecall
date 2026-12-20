@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
 )
@@ -158,10 +159,14 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 // Keep result order deterministic and bound in-flight memory.
 func parallel(n int, fn func(int)) {
 	var wg sync.WaitGroup
-	workers := min(4, n)
-	for start := range workers {
+	var next atomic.Int64
+	for range min(4, n) {
 		wg.Go(func() {
-			for i := start; i < n; i += workers {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
 				fn(i)
 			}
 		})

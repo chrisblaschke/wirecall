@@ -152,6 +152,25 @@ func TestDeterministicTies(t *testing.T) {
 	}
 }
 
+func TestSearchResultStorage(t *testing.T) {
+	idx := index(t, 0)
+	q := search.Query{Text: "lab.weather"}
+	r := idx.Search(q)[0]
+	reasons := slices.Clone(r.Reasons)
+	r.MatchedFields = append(r.MatchedFields, "extra")
+	if !slices.Equal(r.Reasons, reasons) {
+		t.Fatal("appending a field overwrote a reason")
+	}
+	r.Reasons[0] = "changed"
+	if !slices.Equal(idx.Search(q)[0].Reasons, reasons) {
+		t.Fatal("search reused a caller's results")
+	}
+	browse := idx.Search(search.Query{Text: "  ", Limit: 1})
+	if len(browse) != 1 || browse[0].Operation.ID != "lab.alpha" || browse[0].MatchedFields == nil || browse[0].Reasons == nil {
+		t.Fatal(browse)
+	}
+}
+
 func TestConcurrentSearch(t *testing.T) {
 	idx := index(t, 40)
 	for _, term := range []string{"repsoitry", "emial", "paper news", "weat", "sky report", ""} {

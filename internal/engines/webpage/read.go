@@ -34,7 +34,8 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 		d.StatusCode = r.Status
 		return d
 	}
-	if match, ok := htmlx.DetectChallenge(r.Status, r.Header, r.Body); ok {
+	match, walled := htmlx.ClassifyHTML(r.Status, r.Header, r.Body)
+	if match.Provider != "" {
 		return &contracts.NetError{
 			Kind:       contracts.ErrChallenge,
 			Status:     r.Status,
@@ -42,7 +43,7 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 			Msg:        fmt.Sprintf("challenge_required (%s, HTTP %d)", match.Provider, r.Status),
 		}
 	}
-	if htmlx.DetectWalled(r.Status, r.Header, r.Body) {
+	if walled {
 		return &contracts.NetError{Kind: contracts.ErrWalled, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
 	}
 	if r.Status == 403 || r.Status == 202 {
@@ -52,15 +53,6 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 		return &contracts.NetError{Kind: contracts.ErrUnreachable, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
 	}
 	return nil
-}
-
-func contains(s string, items ...string) bool {
-	for _, item := range items {
-		if strings.Contains(s, item) {
-			return true
-		}
-	}
-	return false
 }
 
 func fetch(ctx context.Context, net contracts.Net, req contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
@@ -235,7 +227,8 @@ func renderHTML(p *contracts.Page, data []byte, in contracts.Input, discovered b
 		}
 	}
 	root := pageBody(doc)
-	if jsShell(root, stats.Scripts > 0) {
+	text := root.Text()
+	if jsShell(root, text, stats.Scripts > 0) {
 		p.Blocked = "js_shell"
 		return shellError(p.Status)
 	}
@@ -243,6 +236,9 @@ func renderHTML(p *contracts.Page, data []byte, in contracts.Input, discovered b
 		root = sectionNode(root, section)
 		if root == nil {
 			return contracts.NotFoundError("section not found")
+		}
+		if p.Format == "text" || p.Format == "json" {
+			text = root.Text()
 		}
 	}
 	if selectors := in.KV("select"); len(selectors) > 0 {
@@ -267,11 +263,11 @@ func renderHTML(p *contracts.Page, data []byte, in contracts.Input, discovered b
 	}
 	switch p.Format {
 	case "text":
-		p.Content = root.Text()
+		p.Content = text
 	case "html":
 		p.Content = htmlx.HTML(root)
 	case "json":
-		body, err := json.Marshal(map[string]any{"title": p.Title, "text": root.Text(), "fields": p.Selected, "jsonld": p.JSONLD})
+		body, err := json.Marshal(map[string]any{"title": p.Title, "text": text, "fields": p.Selected, "jsonld": p.JSONLD})
 		if err != nil {
 			return err
 		}
@@ -294,8 +290,7 @@ func shellError(status int) error {
 	return &contracts.NetError{Kind: contracts.ErrChallenge, Status: status, Msg: "js_shell: page needs JavaScript"}
 }
 
-func jsShell(root *htmlx.Node, scripts bool) bool {
-	text := root.Text()
+func jsShell(root *htmlx.Node, text string, scripts bool) bool {
 	if root.Type == htmlx.DocumentNode {
 		text = strings.TrimSpace(strings.TrimPrefix(text, root.First("title").Text()))
 	}
@@ -303,7 +298,7 @@ func jsShell(root *htmlx.Node, scripts bool) bool {
 	if len(text) > 300 {
 		return false
 	}
-	if contains(text, "enable javascript", "javascript is required", "requires javascript") {
+	if htmlx.ContainsAny(text, "enable javascript", "javascript is required", "requires javascript") {
 		return true
 	}
 	return (text == "" || text == "loading" || text == "loading..." || text == "loading…") && (scripts || root.First("#app,#root,#__next") != nil)

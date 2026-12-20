@@ -164,18 +164,14 @@ func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contr
 // domain itself when it has no MX (RFC 5321 5.1). A null MX means no mail;
 // so does a domain with neither MX nor address records (no_mail_host).
 func (s *Session) mxHosts(ctx context.Context, domain string) ([]string, string) {
-	start := time.Now()
-	var mx []*net.MX
-	var err error
-	if s.lookupMX != nil {
-		mx, err = s.lookupMX(ctx, domain)
-	} else {
-		mx, err = s.resolver.LookupMX(ctx, domain)
-	}
-	s.record(contracts.NetEvent{Kind: contracts.EventDNS, Class: contracts.ClassDirected, QType: "MX", Name: domain, Answers: len(mx), DurationMs: since(start)})
-	var dnsErr *net.DNSError
+	ans, err := s.resolveCached(ctx, contracts.DNSQuery{Name: domain, Type: "MX"}, false)
+	mx := ans.MX
 	switch {
-	case err != nil && errors.As(err, &dnsErr) && dnsErr.IsNotFound, err == nil && len(mx) == 0:
+	case err != nil && ctx.Err() != nil:
+		return nil, "timeout"
+	case err != nil:
+		return nil, "no_mx"
+	case ans.NXDomain || len(mx) == 0:
 		// The implicit MX is the domain's own A/AAAA. Resolving it here
 		// (cached for the dial) separates a domain that does not exist
 		// from a mail host that is merely unreachable.
@@ -190,20 +186,13 @@ func (s *Session) mxHosts(ctx context.Context, domain string) ([]string, string)
 			return nil, "smtp_unreachable"
 		}
 		return []string{domain}, ""
-	case err != nil && ctx.Err() != nil:
-		return nil, "timeout"
-	case err != nil:
-		return nil, "no_mx"
 	case len(mx) == 1 && (mx[0].Host == "." || mx[0].Host == ""):
 		return nil, "no_mx"
 	}
 	var hosts []string
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, m := range mx {
 		if h, err := normalizeHost(m.Host); err == nil {
 			hosts = append(hosts, h)
-			s.dnsNames[h] = true
 		}
 	}
 	if len(hosts) == 0 {

@@ -112,6 +112,100 @@ func TestResolveCache(t *testing.T) {
 	}
 }
 
+func TestSMTPMXCache(t *testing.T) {
+	port25DownUntil.Store(0)
+	q := contracts.DNSQuery{Name: "EXAMPLE.COM.", Type: "mx"}
+	p := contracts.SMTPProbe{Domain: "example.com", Recipients: []string{"test@example.com"}}
+	for _, probeFirst := range []bool{true, false} {
+		s := session(t, spec(contracts.DirectedSpec{SMTP: true}), p.Domain, nil, publicIP)
+		s.o.MaxRequests = 1
+		s.lookupMX = func(context.Context, string) ([]*net.MX, error) {
+			return []*net.MX{{Host: "."}}, nil
+		}
+		resolve := func() {
+			a, err := s.Resolve(t.Context(), q)
+			if err != nil || len(a.MX) != 1 || a.MX[0].Host != "." {
+				t.Fatal(a, err)
+			}
+			a.MX[0].Host = "mutated"
+		}
+		if !probeFirst {
+			s.o.MaxRequests = 2
+			resolve()
+		}
+		if res, err := s.ProbeSMTP(t.Context(), p); err != nil || res.Reason != "no_mx" {
+			t.Fatal(res, err)
+		}
+		resolve()
+		if s.Summary().DNS != 1 || s.requests != s.o.MaxRequests {
+			t.Fatalf("probeFirst=%v: requests=%d events=%+v", probeFirst, s.requests, s.Summary())
+		}
+		s.Close()
+		if _, err := s.Resolve(t.Context(), q); kindOf(err) != contracts.ErrScope {
+			t.Fatalf("closed session: %v", err)
+		}
+	}
+}
+
+func TestSMTPSharedMXCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := session(t, spec(contracts.DirectedSpec{SMTP: true}), "example.com", nil, publicIP)
+		s.o.MaxRequests = 1
+		gate := make(chan struct{})
+		s.lookupMX = func(ctx context.Context, _ string) ([]*net.MX, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-gate:
+				return []*net.MX{{Host: "mail.example.net."}}, nil
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		probed := make(chan string, 1)
+		go func() {
+			res, err := s.ProbeSMTP(ctx, contracts.SMTPProbe{Domain: "example.com", Recipients: []string{"test@example.com"}})
+			if err != nil {
+				t.Error(err)
+			}
+			probed <- res.Reason
+		}()
+		synctest.Wait()
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.Resolve(t.Context(), contracts.DNSQuery{Name: "example.com", Type: "MX"})
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if reason := <-probed; reason != "timeout" {
+			t.Fatalf("got %s", reason)
+		}
+		close(gate)
+		if err := <-done; err != nil || s.Summary().DNS != 1 || !s.dnsInScope("mail.example.net") {
+			t.Fatal(err, s.Summary())
+		}
+	})
+}
+
+func TestSMTPImplicitMXRetry(t *testing.T) {
+	s := session(t, spec(contracts.DirectedSpec{SMTP: true}), "example.com", nil, publicIP)
+	s.lookupMX = func(context.Context, string) ([]*net.MX, error) { return nil, &net.DNSError{IsTemporary: true} }
+	if _, reason := s.mxHosts(t.Context(), "example.com"); reason != "no_mx" {
+		t.Fatal(reason)
+	}
+	s.lookupMX = func(context.Context, string) ([]*net.MX, error) { return nil, nil }
+	for range 2 {
+		got, reason := s.mxHosts(t.Context(), "example.com")
+		if reason != "" || len(got) != 1 || got[0] != "example.com" {
+			t.Fatal(got, reason)
+		}
+	}
+	if s.Summary().DNS != 3 {
+		t.Fatalf("want two MX and one address lookup: %+v", s.Summary())
+	}
+}
+
 func TestDNSCacheTypes(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		typ := uint16(1)

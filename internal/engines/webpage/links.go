@@ -20,7 +20,8 @@ func pageLinks(doc *htmlx.Node, base string) []contracts.PageLink {
 }
 func linkDocument(r *contracts.HTTPResponse) (*htmlx.Node, error) {
 	doc := htmlx.Parse(r.Body, r.Get("Content-Type"))
-	if jsShell(pageBody(doc), doc.First("script") != nil) {
+	root := pageBody(doc)
+	if jsShell(root, root.Text(), doc.First("script") != nil) {
 		return nil, shellError(r.Status)
 	}
 	return doc, nil

@@ -6,6 +6,65 @@ import (
 	"testing"
 )
 
+func TestClassifyHTMLBoundaries(t *testing.T) {
+	headers := map[string][]string{"cF-mitigated": {"challenge"}}
+	body := []byte("<TITLE>Login</TITLE><script>g-recaptcha</script>")
+	if m, wall := ClassifyHTML(200, headers, body); m.Provider != "cloudflare" || !wall || !DetectWalled(200, headers, body) {
+		t.Fatal(m, wall)
+	}
+	for _, tc := range []struct {
+		body            string
+		status          int
+		challenge, wall bool
+	}{
+		{"<script>CF-CHL-</script>" + strings.Repeat("İ", 1500), 200, true, false},
+		{"<script>CF-CHL-</script>" + strings.Repeat("İ", 1501), 200, false, false},
+		{"<title>Access Denied</title>" + strings.Repeat("A", 786), 200, true, false},
+		{"<title>Access Denied</title>" + strings.Repeat("A", 787), 200, false, false},
+		{"<ScRİPt>" + strings.Repeat("x", 3000) + "</ScRİPt>verify you are human", 200, true, false},
+		{strings.Repeat("\xff", 501) + "<p>cf-chl-</p><TiTle>Log In</TiTle>", 200, false, true},
+		{strings.Repeat("x", 1600) + "<p>sign in to continue", 0, false, true},
+		{strings.Repeat("x", 1600) + "<p>sign in to continue", 200, false, false},
+		{strings.Repeat("x", 2400) + "<p>sign in to continue", 403, false, false},
+		{strings.Repeat("x", maxChallengeScanBytes) + "<title>Login</title>cf-chl-", 403, false, false},
+	} {
+		m, wall := ClassifyHTML(tc.status, nil, []byte(tc.body))
+		if (m.Provider != "") != tc.challenge || wall != tc.wall {
+			t.Errorf("status %d, %.42q: got %+v wall=%t", tc.status, tc.body, m, wall)
+		}
+	}
+}
+
+func TestSanitizeKeepFooter(t *testing.T) {
+	body := []byte(`<footer class="site-footer" role="contentinfo">
+		<a href="mailto:hi&#8203;@example.org">hi&#8203;@example.org</a>
+		<script>fake</script><style>fake</style><noscript>fake</noscript>
+		<span hidden>fake</span><div aria-hidden="true">fake</div><template>fake</template>
+		<a style="display: none" href="mailto:fake">fake</a>
+		</footer><footer hidden>fake</footer><div class="footer">Details</div><aside role="contentinfo">Team</aside>`)
+	doc := Parse(body, "")
+	stats := SanitizeKeepFooter(doc)
+	if got := doc.Text(); got != "hi@example.org Details Team" || stats.BidiChars != 2 || len(doc.Find("a")) != 1 {
+		t.Fatal(got, stats)
+	}
+	if href, _ := doc.First("a").Attr("href"); href != "mailto:hi@example.org" {
+		t.Fatal(href)
+	}
+	doc = Parse(body, "")
+	Sanitize(doc)
+	if doc.Text() != "" {
+		t.Fatal(doc.Text())
+	}
+}
+
+func TestMarkdownSpacing(t *testing.T) {
+	doc := Parse([]byte("<p>\u2003Hi\tthere <b>everyone</b>! A<i>B</i> C\n</p><ol><li>one</li><li>two</li></ol><pre> a  b\n c</pre>"), "")
+	want := "Hi there **everyone**! A_B_ C\n\n1. one\n2. two\n\n```\n a  b\n c\n```\n"
+	if got := ToMarkdown(doc); got != want {
+		t.Fatalf("%q want %q", got, want)
+	}
+}
+
 const page = `<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8">

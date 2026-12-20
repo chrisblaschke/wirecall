@@ -3,6 +3,8 @@ package htmlx
 import (
 	"bytes"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -44,146 +46,167 @@ func hasHTMLPrefix(body []byte) bool {
 	return false
 }
 
-// DetectChallenge inspects response status, headers, and a bounded prefix of
-// the body for anti-bot challenge or interstitial pages. It avoids false
-// positives on normal articles that merely discuss WAFs or CAPTCHAs by
-// requiring either unambiguous challenge headers or thin visible text paired
-// with active challenge signatures.
+// ClassifyHTML returns a passive challenge match (empty if none) and an
+// independent sign-in wall flag. A response can have both.
+func ClassifyHTML(status int, headers map[string][]string, body []byte) (ChallengeMatch, bool) {
+	non200 := status != 0 && status != 200
+	datadome := strings.Contains(strings.ToLower(headerGet(headers, "Server")), "datadome")
+	match := headerChallenge(headers, datadome, non200)
+	wall := status == 401 || status == 407
+	if len(body) == 0 || !IsHTMLBody(headerGet(headers, "Content-Type"), body) {
+		return match, wall
+	}
+	body = body[:min(len(body), maxChallengeScanBytes)]
+	title := lowerTitle(body)
+	visible := visibleTextSample(body, status == 200)
+	thin := len(visible) <= thinVisibleBytes
+	wall = wall || title == "sign in" || title == "log in" || title == "login" || strings.Contains(title, "login required") ||
+		(status != 200 || thin) && ContainsAny(visible, "sign in to continue", "log in to continue")
+
+	// Normal articles need neither a full lowercase copy nor a marker scan.
+	if match.Provider == "" && (non200 || thin) {
+		if datadome {
+			match = ChallengeMatch{Provider: "datadome", Reason: "datadome server header"}
+		} else {
+			match = bodyChallenge(body, title, visible, non200)
+		}
+	}
+	return match, wall
+}
+
+// DetectChallenge reports only the challenge classification.
 func DetectChallenge(status int, headers map[string][]string, body []byte) (ChallengeMatch, bool) {
+	m, _ := ClassifyHTML(status, headers, body)
+	return m, m.Provider != ""
+}
+
+// DetectWalled reports only the sign-in wall classification.
+func DetectWalled(status int, headers map[string][]string, body []byte) bool {
+	_, wall := ClassifyHTML(status, headers, body)
+	return wall
+}
+
+func headerChallenge(headers map[string][]string, datadome, non200 bool) ChallengeMatch {
 	if strings.Contains(strings.ToLower(headerGet(headers, "Cf-Mitigated")), "challenge") {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "cf-mitigated header"}, true
+		return ChallengeMatch{Provider: "cloudflare", Reason: "cf-mitigated header"}
 	}
 	if action := strings.ToLower(strings.TrimSpace(headerGet(headers, "X-Amzn-Waf-Action"))); action == "challenge" || action == "captcha" {
-		return ChallengeMatch{Provider: "aws_waf", Reason: "x-amzn-waf-action header"}, true
+		return ChallengeMatch{Provider: "aws_waf", Reason: "x-amzn-waf-action header"}
 	}
 	if strings.EqualFold(strings.TrimSpace(headerGet(headers, "X-Datadome")), "protected") {
-		return ChallengeMatch{Provider: "datadome", Reason: "x-datadome header"}, true
+		return ChallengeMatch{Provider: "datadome", Reason: "x-datadome header"}
 	}
 	if strings.TrimSpace(headerGet(headers, "X-Px-Blocked")) != "" {
-		return ChallengeMatch{Provider: "perimeterx", Reason: "x-px-blocked header"}, true
+		return ChallengeMatch{Provider: "perimeterx", Reason: "x-px-blocked header"}
 	}
 
-	non200 := status != 0 && status != 200
-	server := strings.ToLower(headerGet(headers, "Server"))
-	if strings.Contains(server, "datadome") && non200 {
-		return ChallengeMatch{Provider: "datadome", Reason: "datadome server header"}, true
+	if datadome && non200 {
+		return ChallengeMatch{Provider: "datadome", Reason: "datadome server header"}
 	}
 
-	if !IsHTMLBody(headerGet(headers, "Content-Type"), body) || len(body) == 0 {
-		return ChallengeMatch{}, false
-	}
+	return ChallengeMatch{}
+}
 
-	lower := strings.ToLower(string(body[:min(len(body), maxChallengeScanBytes)]))
-	title := extractLowerTitle(lower)
-	visible := visibleTextSample(lower, visibleSampleCap)
-	thin := len(visible) <= thinVisibleBytes
+func bodyChallenge(body []byte, title, visible string, non200 bool) ChallengeMatch {
 	veryThin := len(visible) <= veryThinVisibleBytes
-
-	if strings.Contains(server, "datadome") && thin {
-		return ChallengeMatch{Provider: "datadome", Reason: "datadome server header"}, true
-	}
-
-	if !non200 && !thin {
-		return ChallengeMatch{}, false
-	}
-
 	// Cloudflare Turnstile / JS challenge / Attention Required.
 	if strings.Contains(title, "just a moment") {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "just a moment title"}, true
+		return ChallengeMatch{Provider: "cloudflare", Reason: "just a moment title"}
 	}
+	lower := strings.ToLower(string(body))
 	if strings.Contains(title, "attention required") && (non200 || veryThin || strings.Contains(lower, "cloudflare")) {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "attention required title"}, true
+		return ChallengeMatch{Provider: "cloudflare", Reason: "attention required title"}
 	}
-	if containsAny(lower,
+	if ContainsAny(lower,
 		"/cdn-cgi/challenge-platform/", "cf-chl-", "cf-turnstile",
 		"challenges.cloudflare.com/turnstile", "window._cf_chl_opt",
 		"challenge-running",
 	) {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare challenge marker"}, true
+		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare challenge marker"}
 	}
-	if (non200 || veryThin) && containsAny(visible, "ddos protection by cloudflare", "performance & security by cloudflare") {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare interstitial"}, true
+	if (non200 || veryThin) && ContainsAny(visible, "ddos protection by cloudflare", "performance & security by cloudflare") {
+		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare interstitial"}
 	}
-	if strings.Contains(visible, "you have been blocked") && containsAny(lower, "cloudflare", "ray id") {
-		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare block page"}, true
+	if strings.Contains(visible, "you have been blocked") && ContainsAny(lower, "cloudflare", "ray id") {
+		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare block page"}
 	}
 
 	// DataDome.
-	if containsAny(lower,
+	if ContainsAny(lower,
 		"geo.captcha-delivery.com", "ct.captcha-delivery.com",
 		"captcha-delivery.com/captcha", "datadome.co/captcha",
 		`id="datadome"`, `id='datadome'`,
-	) || (containsAny(lower, "var dd={", "window.dd=") && containsAny(lower, "datadome", "captcha-delivery")) {
-		return ChallengeMatch{Provider: "datadome", Reason: "datadome challenge marker"}, true
+	) || (ContainsAny(lower, "var dd={", "window.dd=") && ContainsAny(lower, "datadome", "captcha-delivery")) {
+		return ChallengeMatch{Provider: "datadome", Reason: "datadome challenge marker"}
 	}
 
 	// PerimeterX / HUMAN.
-	if containsAny(lower,
+	if ContainsAny(lower,
 		"px-captcha", "px-block", "captcha.px-cdn.net", "captcha.px-cloud.net",
 	) {
-		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx challenge marker"}, true
+		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx challenge marker"}
 	}
 	if strings.Contains(title, "access to this page has been denied") {
-		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx denied title"}, true
+		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx denied title"}
 	}
-	if (non200 || veryThin) && strings.Contains(visible, "press & hold") && containsAny(visible, "human", "robot", "confirm") {
-		return ChallengeMatch{Provider: "perimeterx", Reason: "human press-and-hold challenge"}, true
+	if (non200 || veryThin) && strings.Contains(visible, "press & hold") && ContainsAny(visible, "human", "robot", "confirm") {
+		return ChallengeMatch{Provider: "perimeterx", Reason: "human press-and-hold challenge"}
 	}
 
 	// Akamai Bot Manager.
-	if containsAny(lower, "/_sec/cp_challenge/", "bm-verify") {
-		return ChallengeMatch{Provider: "akamai", Reason: "akamai challenge marker"}, true
+	if ContainsAny(lower, "/_sec/cp_challenge/", "bm-verify") {
+		return ChallengeMatch{Provider: "akamai", Reason: "akamai challenge marker"}
 	}
-	if strings.Contains(title, "access denied") && containsAny(lower, "errors.edgesuite.net", "reference #", "akamai") {
-		return ChallengeMatch{Provider: "akamai", Reason: "akamai access denied"}, true
+	if strings.Contains(title, "access denied") && ContainsAny(lower, "errors.edgesuite.net", "reference #", "akamai") {
+		return ChallengeMatch{Provider: "akamai", Reason: "akamai access denied"}
 	}
 
 	// AWS WAF.
-	if containsAny(lower, "aws-waf-captcha", "awswafintegration", "token.awswaf.com", "awswaf.com/jsapi", "gokuprops") ||
+	if ContainsAny(lower, "aws-waf-captcha", "awswafintegration", "token.awswaf.com", "awswaf.com/jsapi", "gokuprops") ||
 		(strings.Contains(lower, "challenge.js") && strings.Contains(lower, "awswaf")) {
-		return ChallengeMatch{Provider: "aws_waf", Reason: "aws waf challenge marker"}, true
+		return ChallengeMatch{Provider: "aws_waf", Reason: "aws waf challenge marker"}
 	}
 
 	// Imperva / Incapsula.
-	if containsAny(lower, "/_incapsula_resource", "incapsula incident id") {
-		return ChallengeMatch{Provider: "incapsula", Reason: "incapsula challenge marker"}, true
+	if ContainsAny(lower, "/_incapsula_resource", "incapsula incident id") {
+		return ChallengeMatch{Provider: "incapsula", Reason: "incapsula challenge marker"}
 	}
 	if strings.Contains(title, "pardon our interruption") {
-		return ChallengeMatch{Provider: "incapsula", Reason: "pardon our interruption title"}, true
+		return ChallengeMatch{Provider: "incapsula", Reason: "pardon our interruption title"}
 	}
 
-	if containsAny(lower, "anomaly.js", "anomaly-modal") {
-		return ChallengeMatch{Provider: "captcha", Reason: "captcha challenge marker"}, true
+	if ContainsAny(lower, "anomaly.js", "anomaly-modal") {
+		return ChallengeMatch{Provider: "captcha", Reason: "captcha challenge marker"}
 	}
 
 	// Short login and contact forms often include sensors or widgets. On a
 	// successful response, require independent evidence of an interstitial.
-	captchaTitle := strings.HasPrefix(title, "captcha") || containsAny(title, "captcha verification", "human verification", "are you a robot", "robot or human")
+	captchaTitle := strings.HasPrefix(title, "captcha") || ContainsAny(title, "captcha verification", "human verification", "are you a robot", "robot or human")
 	sensor := challengeSensor(lower)
 	reason := interstitialReason(title, visible, non200 || veryThin || sensor.Provider != "")
 	if sensor.Provider != "" && (non200 || captchaTitle || reason != "") {
-		return sensor, true
+		return sensor
 	}
 	if captchaTitle {
-		return ChallengeMatch{Provider: "captcha", Reason: "captcha title"}, true
+		return ChallengeMatch{Provider: "captcha", Reason: "captcha title"}
 	}
 	if reason != "" {
-		return ChallengeMatch{Provider: "interstitial", Reason: reason}, true
+		return ChallengeMatch{Provider: "interstitial", Reason: reason}
 	}
-	return ChallengeMatch{}, false
+	return ChallengeMatch{}
 }
 
 func challengeSensor(lower string) ChallengeMatch {
 	switch {
-	case containsAny(lower, "_pxhd", "window._pxappid", "perimeterx.net/"):
+	case ContainsAny(lower, "_pxhd", "window._pxappid", "perimeterx.net/"):
 		return ChallengeMatch{Provider: "perimeterx", Reason: "perimeterx challenge marker"}
-	case containsAny(lower, "akam-sw", "akamai_bm"):
+	case ContainsAny(lower, "akam-sw", "akamai_bm"):
 		return ChallengeMatch{Provider: "akamai", Reason: "akamai challenge marker"}
-	case containsAny(lower, "visid_incap", "incap_ses_"):
+	case ContainsAny(lower, "visid_incap", "incap_ses_"):
 		return ChallengeMatch{Provider: "incapsula", Reason: "incapsula challenge marker"}
-	case containsAny(lower, `id="challenge-form"`, `id='challenge-form'`):
+	case ContainsAny(lower, `id="challenge-form"`, `id='challenge-form'`):
 		return ChallengeMatch{Provider: "cloudflare", Reason: "cloudflare challenge marker"}
-	case containsAny(lower, "challenge-form", "g-recaptcha", "h-captcha", "hcaptcha.com/1/api.js"):
+	case ContainsAny(lower, "challenge-form", "g-recaptcha", "h-captcha", "hcaptcha.com/1/api.js"):
 		return ChallengeMatch{Provider: "captcha", Reason: "captcha widget marker"}
 	}
 	return ChallengeMatch{}
@@ -197,7 +220,7 @@ func interstitialReason(title, visible string, allowShortPhrases bool) string {
 	if allowShortPhrases && strings.Contains(visible, "checking your browser") {
 		return "browser check interstitial"
 	}
-	if containsAny(visible,
+	if ContainsAny(visible,
 		"enable javascript and cookies to continue",
 		"please enable cookies and javascript to continue",
 		"verify you are human",
@@ -220,28 +243,6 @@ func interstitialReason(title, visible string, allowShortPhrases bool) string {
 	return ""
 }
 
-// DetectWalled reports whether an HTTP response is a sign-in wall. On HTTP 200
-// it requires either a login <title> or thin visible text with a sign-in prompt
-// so long articles mentioning sign-in do not false-positive.
-func DetectWalled(status int, headers map[string][]string, body []byte) bool {
-	if status == 401 || status == 407 {
-		return true
-	}
-	if !IsHTMLBody(headerGet(headers, "Content-Type"), body) || len(body) == 0 {
-		return false
-	}
-	lower := strings.ToLower(string(body[:min(len(body), maxChallengeScanBytes)]))
-	title := extractLowerTitle(lower)
-	if title == "sign in" || title == "log in" || title == "login" || strings.HasSuffix(title, "login required") || strings.Contains(title, "login required") {
-		return true
-	}
-	visible := visibleTextSample(lower, visibleSampleCap)
-	if status != 200 || len(visible) <= thinVisibleBytes {
-		return containsAny(visible, "sign in to continue", "log in to continue")
-	}
-	return false
-}
-
 func headerGet(headers map[string][]string, name string) string {
 	for k, v := range headers {
 		if strings.EqualFold(k, name) && len(v) > 0 {
@@ -251,94 +252,130 @@ func headerGet(headers map[string][]string, name string) string {
 	return ""
 }
 
-func extractLowerTitle(lower string) string {
-	start := strings.Index(lower, "<title")
+// Match the same Unicode lowercase spelling as the marker scan, without
+// folding the entire article. Return the number of input bytes consumed.
+func tagPrefix(body []byte, tag string) int {
+	i := 0
+	for _, want := range tag {
+		r, n := utf8.DecodeRune(body[i:])
+		if unicode.ToLower(r) != want {
+			return 0
+		}
+		i += n
+	}
+	return i
+}
+
+func findTag(body []byte, tag string) (start, end int) {
+	for i := 0; i < len(body); i++ {
+		j := bytes.IndexByte(body[i:], '<')
+		if j < 0 {
+			break
+		}
+		i += j
+		if n := tagPrefix(body[i:], tag); n > 0 {
+			return i, i + n
+		}
+	}
+	return -1, -1
+}
+
+func lowerTitle(body []byte) string {
+	_, start := findTag(body, "<title")
 	if start < 0 {
 		return ""
 	}
-	gt := strings.IndexByte(lower[start:], '>')
-	if gt < 0 {
+	_, rest, ok := bytes.Cut(body[start:], []byte(">"))
+	if !ok {
 		return ""
 	}
-	rest := lower[start+gt+1:]
-	end := strings.Index(rest, "</title>")
-	if end < 0 {
-		end = min(len(rest), 200)
+	if end, _ := findTag(rest, "</title>"); end >= 0 {
+		return collapse(strings.ToLower(string(rest[:end])))
 	}
-	return collapse(rest[:end])
+	lower := strings.ToLower(string(rest))
+	return collapse(lower[:min(len(lower), 200)])
 }
 
-// visibleTextSample extracts a bounded, whitespace-collapsed visible-text
-// sample from lowercased HTML while skipping <script>, <style>, and comments.
-// It preserves <noscript> text because interstitials often place cookie/JS
-// instructions inside <noscript>.
-func visibleTextSample(lower string, limit int) string {
+// Keep noscript text: interstitials often put cookie/JS instructions there.
+func visibleTextSample(body []byte, stopWhenThick bool) string {
 	var b strings.Builder
-	b.Grow(min(limit, len(lower)))
-	inSpace := true
-	i := 0
-	for i < len(lower) && b.Len() < limit {
-		if lower[i] == '<' {
-			if strings.HasPrefix(lower[i:], "<!--") {
-				if end := strings.Index(lower[i+4:], "-->"); end >= 0 {
-					i += 4 + end + 3
-					continue
+	b.Grow(min(visibleSampleCap, len(body)))
+	space := true
+sample:
+	for i := 0; i < len(body) && b.Len() < visibleSampleCap; {
+		c := body[i]
+		switch c {
+		case '<':
+			if stopWhenThick && b.Len() > thinVisibleBytes {
+				if sample := strings.TrimSpace(b.String()); len(sample) > thinVisibleBytes {
+					return sample
 				}
-				break
+				stopWhenThick = false
 			}
-			if skip := skipRawBlock(lower[i:], "script"); skip > 0 {
-				i += skip
+			if bytes.HasPrefix(body[i:], []byte("<!--")) {
+				end := bytes.Index(body[i+4:], []byte("-->"))
+				if end < 0 {
+					break sample
+				}
+				i += 4 + end + 3
 				continue
 			}
-			if skip := skipRawBlock(lower[i:], "style"); skip > 0 {
-				i += skip
+			if n := skipRawBlock(body[i:]); n > 0 {
+				i += n
 				continue
 			}
-			gt := strings.IndexByte(lower[i:], '>')
+			gt := bytes.IndexByte(body[i:], '>')
 			if gt < 0 {
-				break
+				break sample
 			}
 			i += gt + 1
-			if !inSpace && b.Len() > 0 {
-				b.WriteByte(' ')
-				inSpace = true
+		case ' ', '\t', '\n', '\r', '\f':
+			i++
+		default:
+			if c < utf8.RuneSelf {
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b.WriteByte(c)
+				i++
+			} else {
+				r, n := utf8.DecodeRune(body[i:])
+				b.WriteRune(unicode.ToLower(r))
+				i += n
 			}
+			space = false
 			continue
 		}
-		c := lower[i]
-		i++
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' {
-			if !inSpace && b.Len() > 0 {
-				b.WriteByte(' ')
-				inSpace = true
-			}
-			continue
+		if !space {
+			b.WriteByte(' ')
+			space = true
 		}
-		b.WriteByte(c)
-		inSpace = false
 	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(b.String()[:min(b.Len(), visibleSampleCap)])
 }
 
-func skipRawBlock(s, tag string) int {
-	prefix := "<" + tag
-	if !strings.HasPrefix(s, prefix) {
+func skipRawBlock(body []byte) int {
+	if len(body) < 2 || body[1] != 's' && body[1] != 'S' {
 		return 0
 	}
-	if len(s) > len(prefix) {
-		next := s[len(prefix)]
-		if next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' && next != '/' {
+	for _, tag := range []string{"<script", "<style"} {
+		n := tagPrefix(body, tag)
+		if n == 0 {
+			continue
+		}
+		if n < len(body) && !strings.ContainsRune("> \t\n\r/", rune(body[n])) {
 			return 0
 		}
+		if _, end := findTag(body[n:], "</"+tag[1:]+">"); end >= 0 {
+			return n + end
+		}
+		return len(body)
 	}
-	closeTag := "</" + tag + ">"
-	if end := strings.Index(s[len(prefix):], closeTag); end >= 0 {
-		return len(prefix) + end + len(closeTag)
-	}
-	return len(s)
+	return 0
 }
 
-func containsAny(s string, items ...string) bool {
+// ContainsAny reports whether s contains at least one substring.
+func ContainsAny(s string, items ...string) bool {
 	for _, item := range items {
 		if strings.Contains(s, item) {
 			return true

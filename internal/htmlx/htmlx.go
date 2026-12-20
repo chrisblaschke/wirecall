@@ -4,6 +4,7 @@
 package htmlx
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
 	"strings"
@@ -151,14 +152,11 @@ func (n *Node) Text() string {
 			return false
 		}
 		if c.Type == TextNode {
-			b.WriteString(c.Data)
-			b.WriteByte(' ')
-		} else if c.Type == ElementNode && blockTags[c.Tag] {
-			b.WriteByte(' ')
+			writeFields(&b, c.Data)
 		}
 		return true
 	})
-	return collapse(b.String())
+	return b.String()
 }
 
 // ExtractMeta reads <title>, <html lang>, <meta>, <link rel=canonical|icon|
@@ -211,15 +209,15 @@ func ExtractMeta(doc *Node, pageURL string) PageMeta {
 			m.Other[key] = content
 		}
 	}
-	m.Description = firstNonEmpty(m.Description, m.OpenGraph["description"], m.Twitter["description"])
-	m.Title = firstNonEmpty(m.Title, m.OpenGraph["title"], m.Twitter["title"])
+	m.Description = cmp.Or(m.Description, m.OpenGraph["description"], m.Twitter["description"])
+	m.Title = cmp.Or(m.Title, m.OpenGraph["title"], m.Twitter["title"])
 	if m.Published == "" {
 		m.Published, _ = doc.First("time[datetime]").Attr("datetime")
 	}
 	if me := RelMe(doc, pageURL); len(me) > 0 {
 		m.Other["me"] = strings.Join(me, " ")
 	}
-	m.Image = resolve(base, firstNonEmpty(m.OpenGraph["image"], m.Twitter["image"]))
+	m.Image = resolve(base, cmp.Or(m.OpenGraph["image"], m.Twitter["image"]))
 	m.SiteName, m.Type = m.OpenGraph["site_name"], m.OpenGraph["type"]
 	for _, l := range doc.Find("link[href]") {
 		rel, _ := l.Attr("rel")
@@ -309,13 +307,19 @@ func (s *SanitizeStats) clean(v string) string {
 // Sanitize removes script, style, template, noscript, comments and hidden
 // or aria-hidden subtrees, and strips bidi controls and zero-width
 // characters from text. It mutates doc in place.
-func Sanitize(doc *Node) SanitizeStats {
+func Sanitize(doc *Node) SanitizeStats { return sanitize(doc, false) }
+
+// SanitizeKeepFooter retains visible footer contact information while
+// applying the same hidden-content and character filters as Sanitize.
+func SanitizeKeepFooter(doc *Node) SanitizeStats { return sanitize(doc, true) }
+
+func sanitize(doc *Node, keepFooter bool) SanitizeStats {
 	var s SanitizeStats
 	var visit func(n *Node)
 	visit = func(n *Node) {
 		kept := n.Children[:0]
 		for _, c := range n.Children {
-			if drop(c, &s) {
+			if drop(c, &s, keepFooter) {
 				c.Parent = nil
 				continue
 			}
@@ -346,7 +350,21 @@ func (n *Node) walk(f func(*Node) bool) {
 	}
 }
 
-func collapse(s string) string { return strings.Join(strings.Fields(s), " ") }
+func writeFields(b *strings.Builder, s string) {
+	for field := range strings.FieldsSeq(s) {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(field)
+	}
+}
+
+func collapse(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	writeFields(&b, s)
+	return b.String()
+}
 
 func firstNonEmpty(v ...string) string {
 	for _, s := range v {
@@ -405,7 +423,7 @@ func invisible(r rune) bool {
 	return false
 }
 
-func drop(n *Node, s *SanitizeStats) bool {
+func drop(n *Node, s *SanitizeStats, keepFooter bool) bool {
 	switch n.Type {
 	case CommentNode:
 		s.Comments++
@@ -422,7 +440,7 @@ func drop(n *Node, s *SanitizeStats) bool {
 			s.Templates++
 			return true
 		}
-		if boilerplate(n) {
+		if boilerplate(n, keepFooter) {
 			s.Hidden++
 			return true
 		}
@@ -434,7 +452,7 @@ func drop(n *Node, s *SanitizeStats) bool {
 			s.Hidden++
 			return true
 		}
-		if st, _ := n.Attr("style"); strings.Contains(strings.Join(strings.Fields(strings.ToLower(st)), ""), "display:none") {
+		if st, ok := n.Attr("style"); ok && strings.Contains(strings.Join(strings.Fields(strings.ToLower(st)), ""), "display:none") {
 			s.Hidden++
 			return true
 		}
@@ -442,19 +460,23 @@ func drop(n *Node, s *SanitizeStats) bool {
 	return false
 }
 
-func boilerplate(n *Node) bool {
-	if n.Tag == "nav" || n.Tag == "footer" {
+func boilerplate(n *Node, keepFooter bool) bool {
+	if n.Tag == "nav" || !keepFooter && n.Tag == "footer" {
 		return true
 	}
 	role, _ := n.Attr("role")
-	if role == "navigation" || role == "contentinfo" {
+	if role == "navigation" || !keepFooter && role == "contentinfo" {
 		return true
 	}
 	id, _ := n.Attr("id")
 	cl, _ := n.Attr("class")
-	for _, s := range strings.Fields(strings.ToLower(id + " " + cl)) {
+	for s := range strings.FieldsSeq(strings.ToLower(id + " " + cl)) {
 		switch s {
-		case "nav", "navbar", "navigation", "footer", "site-footer", "onetrust-banner-sdk", "cookie", "cookies":
+		case "footer", "site-footer":
+			if !keepFooter {
+				return true
+			}
+		case "nav", "navbar", "navigation", "onetrust-banner-sdk", "cookie", "cookies":
 			return true
 		}
 		if strings.Contains(s, "cookie") && (strings.Contains(s, "consent") || strings.Contains(s, "banner") || strings.Contains(s, "notice") || strings.Contains(s, "popup")) {

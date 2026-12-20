@@ -28,11 +28,7 @@ func ToMarkdown(doc *Node) string {
 		if total < 200 {
 			continue
 		}
-		linked := 0
-		for _, a := range candidate.Find("a") {
-			linked += utf8.RuneCountInString(a.Text())
-		}
-		if linked*10 <= total*3 {
+		if !linkHeavy(candidate, total*3/10) {
 			root = candidate
 			break
 		}
@@ -40,6 +36,23 @@ func ToMarkdown(doc *Node) string {
 	var w mdWriter
 	w.node(root)
 	return strings.TrimSpace(w.b.String()) + "\n"
+}
+
+// Stop as soon as link text exceeds the main-content budget.
+func linkHeavy(n *Node, remaining int) bool {
+	var visit func(*Node) bool
+	visit = func(n *Node) bool {
+		for _, c := range n.Children {
+			if c.Tag == "a" {
+				remaining -= utf8.RuneCountInString(c.Text())
+			}
+			if remaining < 0 || visit(c) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(n)
 }
 
 type mdWriter struct {
@@ -80,7 +93,14 @@ func (w *mdWriter) node(n *Node) {
 		if r, _ := utf8.DecodeRuneInString(n.Data); unicode.IsSpace(r) && w.pending == 0 {
 			w.pending = -1
 		}
-		w.write(collapse(n.Data))
+		first := true
+		for field := range strings.FieldsSeq(n.Data) {
+			if !first {
+				w.pending = -1
+			}
+			w.write(field)
+			first = false
+		}
 		if r, _ := utf8.DecodeLastRuneInString(n.Data); unicode.IsSpace(r) && w.pending == 0 {
 			w.pending = -1
 		}
@@ -216,7 +236,7 @@ func (w *mdWriter) node(n *Node) {
 }
 
 func (w *mdWriter) preSkip(n *Node) bool {
-	return n.Tag == "head" || n.Tag == "title" || drop(n, &SanitizeStats{})
+	return n.Tag == "head" || n.Tag == "title" || drop(n, &SanitizeStats{}, false)
 }
 
 var escapeDest = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29")
@@ -236,7 +256,7 @@ func HTML(doc *Node) string {
 			b.WriteString(html.EscapeString(n.Data))
 			return
 		}
-		if n.Tag == "head" || drop(n, &SanitizeStats{}) {
+		if n.Tag == "head" || drop(n, &SanitizeStats{}, false) {
 			return
 		}
 		if allowed[n.Tag] {

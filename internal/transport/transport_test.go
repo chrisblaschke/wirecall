@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chrisblaschke/wirecall/internal/config"
@@ -93,6 +94,33 @@ func TestNormalizeHost(t *testing.T) {
 	} {
 		if got, err := normalizeHost(in); err != nil || got != want {
 			t.Errorf("normalizeHost(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestASCIILabels(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	long := strings.Repeat(label+".", 3) + label[:61]
+	for _, host := range []string{"_dmarc.example.org", long} {
+		if got, err := toASCII(host); err != nil || got != host {
+			t.Fatal(got, err)
+		}
+	}
+	if n := testing.AllocsPerRun(100, func() { _, _ = toASCII(long) }); n != 0 {
+		t.Fatalf("ASCII conversion allocated %g times", n)
+	}
+	for _, dot := range []string{"。", "．", "｡"} {
+		if got, err := toASCII("bücher" + dot + "de"); err != nil || got != "xn--bcher-kva.de" {
+			t.Fatal(got, err)
+		}
+	}
+	for host, want := range map[string]string{
+		long + "b": "host name too long", label + "a": "invalid host name",
+		long + "b.-bad": "invalid host name", "a-.\xff": "invalid host name",
+		"a..b": "invalid host name", "a.\xff": "invalid UTF-8 in host",
+	} {
+		if _, err := toASCII(host); err == nil || err.Error() != want {
+			t.Fatalf("%q: got %v, want %s", host, err, want)
 		}
 	}
 }
@@ -775,6 +803,104 @@ func TestPort25DownOnlyOnTimeout(t *testing.T) {
 	if port25Down() {
 		t.Fatal("flag did not expire")
 	}
+}
+
+func TestAdmission(t *testing.T) {
+	// Channels created inside the bubble let Wait observe blocked sends.
+	slots, table, gap := globalSlots, hosts, hostGap
+	defer func() { globalSlots, hosts, hostGap = slots, table, gap }()
+	synctest.Test(t, func(t *testing.T) {
+		globalSlots = make(chan struct{}, globalConcurrent)
+		hosts = make(map[string]*hostState)
+		hostGap = 250 * time.Millisecond
+		hold := func(host string, local bool) func() {
+			t.Helper()
+			release, err := acquire(t.Context(), host, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return release
+		}
+		// One active, one pacing, the rest waiting for a host permit.
+		first := hold("busy", false)
+		next := hosts["busy"].next
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var wg sync.WaitGroup
+		queue := func(host string) {
+			wg.Go(func() {
+				release, err := acquire(ctx, host, false)
+				if release != nil {
+					release()
+				}
+				if err != context.Canceled {
+					t.Errorf("%s: want cancellation, got %v", host, err)
+				}
+			})
+		}
+		for range globalConcurrent {
+			queue("busy")
+		}
+		synctest.Wait()
+		if len(globalSlots) != 1 || len(hosts["busy"].slots) != perHost {
+			t.Fatal("busy host consumed unrelated capacity")
+		}
+		hold("other", false)()
+		var held []func()
+		for i := range globalConcurrent - 1 {
+			held = append(held, hold(fmt.Sprint(i), true))
+		}
+		queue("global")
+		synctest.Wait()
+		cancel()
+		wg.Wait()
+		if !hosts["busy"].next.Equal(next) || !hosts["global"].next.IsZero() {
+			t.Fatal("cancellation reserved a pacing gap")
+		}
+		// Both waiters see a free host, but neither can commit yet.
+		starts := make(chan time.Time, 2)
+		for range 2 {
+			wg.Go(func() {
+				release, err := acquire(t.Context(), "race", false)
+				starts <- time.Now()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				release()
+			})
+		}
+		synctest.Wait()
+		if len(hosts["race"].slots) != 2 || !hosts["race"].next.IsZero() {
+			t.Fatal("global waiters did not hold just the host slots")
+		}
+		time.Sleep(2 * hostGap)
+		first()
+		for _, release := range held {
+			release()
+		}
+		a, b := <-starts, <-starts
+		wg.Wait()
+		if b.Sub(a) != hostGap {
+			t.Fatalf("admission spacing: %s", b.Sub(a))
+		}
+		// Cancellation must win even when both channel sends are ready.
+		for range 20 {
+			queue("canceled")
+		}
+		wg.Wait()
+		if !hosts["canceled"].next.IsZero() {
+			t.Fatal("admitted a pre-canceled request")
+		}
+		if len(globalSlots) != 0 {
+			t.Fatal("leaked global permit")
+		}
+		for host, h := range hosts {
+			if h.users != 0 || len(h.slots) != 0 {
+				t.Fatalf("%s: users=%d slots=%d", host, h.users, len(h.slots))
+			}
+		}
+	})
 }
 
 // F-11: the per-host table stays bounded and never evicts a host in use.

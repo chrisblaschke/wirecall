@@ -9,9 +9,19 @@ import (
 // CanonicalURL strips fragments and tracking parameters without conflating
 // path case, escaped slashes or repeated query values. Invalid URLs return "".
 func CanonicalURL(raw string) string {
+	if u := canonical(raw); u != nil {
+		return u.String()
+	}
+	return ""
+}
+
+func canonical(raw string) *url.URL {
+	if raw == "" {
+		return nil
+	}
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return ""
+		return nil
 	}
 	u.Host = strings.ToLower(u.Host)
 	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
@@ -20,6 +30,9 @@ func CanonicalURL(raw string) string {
 	u.Fragment = ""
 	u.RawFragment = ""
 	u.ForceQuery = false
+	if u.RawQuery == "" {
+		return u
+	}
 	if q, err := url.ParseQuery(u.RawQuery); err == nil {
 		for k := range q {
 			key := strings.ToLower(k)
@@ -29,16 +42,18 @@ func CanonicalURL(raw string) string {
 		}
 		u.RawQuery = q.Encode()
 	}
-	return u.String()
+	return u
 }
 
 // URLKey is for comparisons only; fetch the real scheme and path.
 func URLKey(raw string) string {
-	s := CanonicalURL(raw)
-	if s == "" {
-		return ""
+	if u := canonical(raw); u != nil {
+		return urlKey(*u)
 	}
-	u, _ := url.Parse(s)
+	return ""
+}
+
+func urlKey(u url.URL) string {
 	u.Scheme = "https"
 	u.Host = strings.TrimPrefix(u.Host, "www.")
 	if strings.HasSuffix(u.EscapedPath(), "/") {

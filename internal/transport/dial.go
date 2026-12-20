@@ -41,8 +41,8 @@ var (
 	hosts       = map[string]*hostState{}
 )
 
-// acquire waits for a global slot, a per-host slot and the host's pacing
-// gap. These limits are process-wide so concurrent MCP calls share them.
+// acquire waits for a host slot and its pacing gap before taking a global
+// slot. These limits are process-wide so concurrent MCP calls share them.
 func acquire(ctx context.Context, host string, local bool) (release func(), err error) {
 	hostMu.Lock()
 	h := hosts[host]
@@ -61,41 +61,49 @@ func acquire(ctx context.Context, host string, local bool) (release func(), err 
 		hostMu.Unlock()
 	}
 	select {
-	case globalSlots <- struct{}{}:
-	case <-ctx.Done():
-		leave()
-		return nil, ctx.Err()
-	}
-	select {
 	case h.slots <- struct{}{}:
 	case <-ctx.Done():
-		<-globalSlots
 		leave()
 		return nil, ctx.Err()
 	}
-	release = func() { <-h.slots; <-globalSlots; leave() }
-	if local { // The configured loopback backend still uses both slot limits.
-		return release, nil
-	}
-	hostMu.Lock()
-	now := time.Now()
-	start := h.next
-	if start.Before(now) {
-		start = now
-	}
-	h.next = start.Add(hostGap)
-	hostMu.Unlock()
-	if wait := start.Sub(now); wait > 0 {
-		t := time.NewTimer(wait)
-		defer t.Stop()
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			release()
-			return nil, ctx.Err()
+	dropHost := func() { <-h.slots; leave() }
+	release = func() { <-globalSlots; dropHost() }
+waitForSlot:
+	for ctx.Err() == nil {
+		if !local {
+			hostMu.Lock()
+			wait := time.Until(h.next)
+			hostMu.Unlock()
+			if wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					break waitForSlot
+				}
+			}
 		}
+		select {
+		case globalSlots <- struct{}{}:
+		case <-ctx.Done():
+			break waitForSlot
+		}
+
+		// A peer may have started while we waited. Only reserve the gap
+		// when we can actually start, with both permits in hand.
+		hostMu.Lock()
+		now := time.Now()
+		if ctx.Err() == nil && (local || !now.Before(h.next)) {
+			if !local {
+				h.next = now.Add(hostGap)
+			}
+			hostMu.Unlock()
+			return release, nil
+		}
+		hostMu.Unlock()
+		<-globalSlots
 	}
-	return release, nil
+	dropHost()
+	return nil, ctx.Err()
 }
 
 // evictIdle drops hosts nobody holds whose pacing gap has passed. Caller

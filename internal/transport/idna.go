@@ -6,18 +6,24 @@ import (
 	"unicode/utf8"
 )
 
+var hostDots = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
 // toASCII converts a lower-cased host name to its DNS form: each non-ASCII
 // label becomes "xn--" + RFC 3492 punycode. It lower-cases but does not apply
 // full UTS #46 mapping, so exotic input fails the LDH check instead of being
 // silently rewritten. Underscores are allowed for DNS names like _dmarc.
 func toASCII(host string) (string, error) {
-	host = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".").Replace(host)
-	labels := strings.Split(host, ".")
-	for i, label := range labels {
-		if !utf8.ValidString(label) {
-			return "", errors.New("invalid UTF-8 in host")
-		}
-		if strings.IndexFunc(label, func(r rune) bool { return r >= 0x80 }) >= 0 {
+	var b strings.Builder
+	unicode := !isASCII(host)
+	if unicode {
+		host = hostDots.Replace(host)
+		b.Grow(len(host))
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if unicode && !isASCII(label) {
+			if !utf8.ValidString(label) {
+				return "", errors.New("invalid UTF-8 in host")
+			}
 			encoded, err := punycode(label)
 			if err != nil {
 				return "", err
@@ -28,13 +34,29 @@ func toASCII(host string) (string, error) {
 			strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
 			return "", errors.New("invalid host name")
 		}
-		labels[i] = label
+		if unicode {
+			if b.Len() > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(label)
+		}
 	}
-	ascii := strings.Join(labels, ".")
-	if len(ascii) > 253 {
+	if unicode {
+		host = b.String()
+	}
+	if len(host) > 253 {
 		return "", errors.New("host name too long")
 	}
-	return ascii, nil
+	return host, nil
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // punycode is the RFC 3492 section 6.3 encoder.

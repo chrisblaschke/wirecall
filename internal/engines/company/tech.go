@@ -25,7 +25,6 @@ type rule struct{ Name, Category, Kind, Value string }
 
 type headerRule struct {
 	rule
-	header  string
 	pattern string // "*" means header presence
 }
 
@@ -35,8 +34,7 @@ type attrPrefixRule struct {
 }
 
 var (
-	rules          []rule
-	assetRules     []rule
+	assetRules     map[string][]rule
 	pathRules      []rule
 	generatorRules []rule
 	mxRules        []rule
@@ -46,17 +44,19 @@ var (
 	domAttrPrefix  []attrPrefixRule
 )
 
-func init() {
+var loadRules = sync.OnceFunc(func() {
+	var rules []rule
 	if err := json.Unmarshal(ruleData, &rules); err != nil {
 		panic(err)
 	}
+	assetRules = map[string][]rule{}
 	headerRules = map[string][]headerRule{}
 	domIDRules = map[string][]rule{}
 	domAttrRules = map[string][]rule{}
 	for _, r := range rules {
 		switch r.Kind {
 		case "asset":
-			assetRules = append(assetRules, r)
+			assetRules[r.Value] = append(assetRules[r.Value], r)
 		case "path":
 			r.Value = strings.ToLower(r.Value)
 			pathRules = append(pathRules, r)
@@ -67,7 +67,7 @@ func init() {
 		case "header":
 			hdr, pat, ok := strings.Cut(strings.ToLower(r.Value), ":")
 			if ok && hdr != "" {
-				headerRules[hdr] = append(headerRules[hdr], headerRule{rule: r, header: hdr, pattern: pat})
+				headerRules[hdr] = append(headerRules[hdr], headerRule{rule: r, pattern: pat})
 			}
 		case "dom":
 			lower := strings.ToLower(r.Value)
@@ -82,7 +82,7 @@ func init() {
 			}
 		}
 	}
-}
+})
 
 type signals []c.TechSignal
 
@@ -112,6 +112,7 @@ func linkAssetRel(rel string) bool {
 }
 
 func (s *signals) headers(hdrs map[string][]string, target string) {
+	loadRules()
 	for name, vals := range hdrs {
 		candidates := headerRules[strings.ToLower(name)]
 		if len(candidates) == 0 || len(vals) == 0 {
@@ -129,9 +130,7 @@ func (s *signals) headers(hdrs map[string][]string, target string) {
 }
 
 func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string) {
-	if len(hdrs) > 0 {
-		s.headers(hdrs, target)
-	}
+	s.headers(hdrs, target)
 	if doc == nil {
 		return
 	}
@@ -207,8 +206,8 @@ func (s *signals) matchAssetURL(raw, target string, base *url.URL, pageHost stri
 		return
 	}
 	host := strings.ToLower(u.Hostname())
-	for _, r := range assetRules {
-		if suffix(host, r.Value) {
+	for domain := host; domain != ""; _, domain, _ = strings.Cut(domain, ".") {
+		for _, r := range assetRules[domain] {
 			s.add(r, evidence("name", r.Value, "directed", target, c.MethodHTML))
 		}
 	}
@@ -238,6 +237,7 @@ type mailInfo struct {
 }
 
 func mail(ctx context.Context, env c.Env, domain string) mailInfo {
+	loadRules()
 	var info mailInfo
 	queries := mailQueries(domain)
 	ans := make([]c.DNSAnswer, len(queries))

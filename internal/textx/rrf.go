@@ -23,17 +23,18 @@ func family(name string) string {
 func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 	type record struct {
 		hit  contracts.SearchHit
+		u    *url.URL
 		best map[string]float64
 	}
 	var records []*record
 	byURL := make(map[string]*record)
 	for _, list := range lists {
 		for i, h := range list {
-			h.URL = CanonicalURL(Unwrap(h.URL))
-			if h.URL == "" {
+			u := canonical(Unwrap(h.URL))
+			if u == nil {
 				continue
 			}
-			key := URLKey(h.URL)
+			key := urlKey(*u)
 			if h.Rank <= 0 {
 				h.Rank = i + 1
 			}
@@ -45,7 +46,8 @@ func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 			if rec == nil {
 				h.Score = 0
 				h.Engines = nil
-				rec = &record{h, map[string]float64{}}
+				h.URL = u.String()
+				rec = &record{h, u, map[string]float64{}}
 				byURL[key] = rec
 				records = append(records, rec)
 			}
@@ -53,7 +55,7 @@ func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 			if h.Rank < r.Rank {
 				r.Rank = h.Rank
 				r.Engine = h.Engine
-				r.URL = h.URL
+				r.URL, rec.u = u.String(), u
 				if h.Title != "" {
 					r.Title = h.Title
 				}
@@ -77,12 +79,15 @@ func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 			}
 		}
 	}
-	var hits []contracts.SearchHit
-	words := queryTerms(query)
+	if len(records) == 0 {
+		return nil
+	}
+	hits := make([]contracts.SearchHit, 0, len(records))
+	q := newLexicalQuery(query)
 	for _, rec := range records {
 		h := rec.hit
-		if len(words) > 0 {
-			h.Score = lexical(h, query, words, rec.best["wikipedia"])
+		if len(q.words) > 0 {
+			h.Score = q.score(h, rec.u, rec.best["wikipedia"])
 		}
 		hits = append(hits, h)
 	}
@@ -109,8 +114,33 @@ func queryTerms(q string) []string {
 	}
 	return terms[:min(64, len(terms))]
 }
-func lexical(h contracts.SearchHit, query string, words []string, wikiVote float64) float64 {
-	u, _ := url.Parse(h.URL)
+
+type lexicalQuery struct {
+	words, quoted []string
+	phrase        string
+	jobs          bool
+}
+
+func newLexicalQuery(query string) lexicalQuery {
+	words := queryTerms(query)
+	q := lexicalQuery{words: words, phrase: strings.Join(words, " ")}
+	for i, w := range words {
+		switch w {
+		case "job", "jobs", "career", "careers", "hiring", "vacancy", "vacancies":
+			q.jobs = true
+		}
+		words[i] = " " + w + " "
+	}
+	for i, p := range strings.Split(strings.ToLower(query), "\"") {
+		if i%2 == 1 && p != "" {
+			q.quoted = append(q.quoted, " "+strings.Join(tokens(p), " ")+" ")
+		}
+	}
+	return q
+}
+
+func (q lexicalQuery) score(h contracts.SearchHit, u *url.URL, wikiVote float64) float64 {
+	words, phrase := q.words, q.phrase
 	title := " " + strings.Join(tokens(h.Title), " ") + " "
 	host := " " + strings.Join(tokens(u.Hostname()), " ") + " "
 	hay := title + host + strings.Join(tokens(h.Snippet+" "+u.Path), " ") + " "
@@ -118,8 +148,7 @@ func lexical(h contracts.SearchHit, query string, words []string, wikiVote float
 	// first-place vote. Title, host and phrase matches break close ties.
 	var bonus float64
 	coverage := 0
-	for i, w := range words {
-		token := " " + w + " "
+	for i, token := range words {
 		if strings.Contains(hay, token) {
 			coverage++
 			bonus += .001 / float64(len(words))
@@ -130,16 +159,15 @@ func lexical(h contracts.SearchHit, query string, words []string, wikiVote float
 		if strings.Contains(host, token) {
 			bonus += .0004 / float64(len(words))
 		}
-		if i > 0 && strings.Contains(hay, " "+words[i-1]+token) {
+		if i > 0 && strings.Contains(hay, words[i-1]+token[1:]) {
 			bonus += .0006 / float64(len(words)-1)
 		}
 	}
-	phrase := strings.Join(words, " ")
 	if len(words) > 1 && strings.Contains(hay, " "+phrase+" ") {
 		bonus += .0005
 	}
-	for i, p := range strings.Split(strings.ToLower(query), "\"") {
-		if i%2 == 1 && p != "" && strings.Contains(hay, " "+strings.Join(tokens(p), " ")+" ") {
+	for _, p := range q.quoted {
+		if strings.Contains(hay, p) {
 			bonus += .0005
 			break
 		}
@@ -154,13 +182,16 @@ func lexical(h contracts.SearchHit, query string, words []string, wikiVote float
 	}
 	// Penalize synthetic result pages, not ordinary article URLs containing keywords.
 	path := strings.ToLower(u.Path)
-	params := u.Query()
-	for _, k := range []string{"q", "query", "search", "s", "keywords"} {
-		if strings.Join(tokens(params.Get(k)), " ") == phrase {
-			return score * .05
+	if u.RawQuery != "" {
+		params := u.Query()
+		for _, k := range []string{"q", "query", "search", "s", "keywords"} {
+			if strings.Join(tokens(params.Get(k)), " ") == phrase {
+				return score * .05
+			}
 		}
 	}
-	if (strings.Contains(path, "/search/") || strings.Contains(path, "/crossword-solver/") || strings.Contains(path, "/jobs/")) && strings.Contains(strings.Join(tokens(path), " "), phrase) {
+	synthetic := strings.Contains(path, "/search/") || strings.Contains(path, "/crossword-solver/") || !q.jobs && strings.Contains(path, "/jobs/")
+	if synthetic && strings.Contains(strings.Join(tokens(path), " "), phrase) {
 		score *= .1
 	}
 	return score
