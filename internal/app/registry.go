@@ -1,8 +1,8 @@
 package app
 
 import (
-	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -10,16 +10,19 @@ import (
 	"github.com/chrisblaschke/wirecall/internal/contracts"
 )
 
-// Registry holds the research engines. Per-domain files (engines_web.go,
-// engines_linkedin.go, ...) each call Register from init(), so Wave 2
-// helpers never edit a shared file.
+// Registry holds the research engines by command name.
 type Registry struct {
 	mu      sync.RWMutex
-	engines map[string]contracts.Engine // key: EngineSpec.Name()
+	engines map[string]*entry
+}
+
+type entry struct {
+	key    []string // keep component boundaries even for command names containing spaces
+	engine contracts.Engine
 }
 
 // NewRegistry returns an empty registry (tests use their own).
-func NewRegistry() *Registry { return &Registry{engines: map[string]contracts.Engine{}} }
+func NewRegistry() *Registry { return &Registry{engines: map[string]*entry{}} }
 
 var defaultRegistry = NewRegistry()
 
@@ -32,8 +35,9 @@ func Default() *Registry { return defaultRegistry }
 func Register(e contracts.Engine) { defaultRegistry.Register(e) }
 
 // Register adds e; see the package-level Register.
-func (r *Registry) Register(e contracts.Engine) {
-	spec := e.Spec()
+func (r *Registry) Register(e contracts.Engine) { r.register(e.Spec(), e) }
+
+func (r *Registry) register(spec contracts.EngineSpec, e contracts.Engine) {
 	if err := spec.Validate(); err != nil {
 		panic("app.Register: " + err.Error())
 	}
@@ -48,7 +52,7 @@ func (r *Registry) Register(e contracts.Engine) {
 			panic(fmt.Sprintf("app.Register: %q and %q overlap; a command group cannot also be a command", name, other))
 		}
 	}
-	r.engines[name] = e
+	r.engines[name] = &entry{slices.Clone(spec.Path), e}
 }
 
 // All returns every engine sorted by path.
@@ -56,12 +60,10 @@ func (r *Registry) All() []contracts.Engine {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]contracts.Engine, 0, len(r.engines))
-	for _, e := range r.engines {
-		out = append(out, e)
+	byPath := func(a, b *entry) int { return slices.Compare(a.key, b.key) }
+	for _, e := range slices.SortedFunc(maps.Values(r.engines), byPath) {
+		out = append(out, e.engine)
 	}
-	slices.SortFunc(out, func(a, b contracts.Engine) int {
-		return slices.Compare(a.Spec().Path, b.Spec().Path)
-	})
 	return out
 }
 
@@ -70,12 +72,15 @@ func (r *Registry) Lookup(path []string) (contracts.Engine, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	e, ok := r.engines[strings.Join(path, " ")]
-	return e, ok
+	if !ok {
+		return nil, false
+	}
+	return e.engine, true
 }
 
 // AllFixedOrigins returns the sorted, unique fixed origins declared by every
 // engine's sources. `verify --origins` merges these with the catalog's
-// allowed origins and the RDAP snapshot to produce docs/ORIGINS.lock.
+// allowed origins to produce docs/ORIGINS.lock.
 func (r *Registry) AllFixedOrigins() []string {
 	var out []string
 	for _, e := range r.All() {
@@ -83,6 +88,6 @@ func (r *Registry) AllFixedOrigins() []string {
 			out = append(out, src.Origins...)
 		}
 	}
-	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(a, b) })
+	slices.Sort(out)
 	return slices.Compact(out)
 }

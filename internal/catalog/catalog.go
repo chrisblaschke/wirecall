@@ -23,8 +23,6 @@ type Catalog struct {
 	aliases       map[string]int
 }
 
-var _ contracts.CatalogReader = (*Catalog)(nil)
-
 // LoadFS reads one provider per JSON file. Any invalid manifest fails the
 // entire load, so callers never see a partial allowlist.
 func LoadFS(fsys fs.FS) (*Catalog, error) {

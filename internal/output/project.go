@@ -17,26 +17,28 @@ func ProjectFields(data any, fields []string) any {
 	if len(paths) == 0 || data == nil {
 		return data
 	}
-	split := make([][]string, len(paths))
-	for i, p := range paths {
-		split[i] = strings.Split(p, ".")
-	}
-	data = normalize(data)
+	split := fieldPaths(paths)
+	return mapItems(normalize(data), func(item any) any {
+		return projectObject(normalize(item), split)
+	})
+}
+
+func mapItems(data any, project func(any) any) any {
 	if list, ok := data.([]any); ok {
-		out := make([]any, len(list))
+		rows := make([]any, len(list))
 		for i, item := range list {
-			out[i] = projectObject(normalize(item), split)
+			rows[i] = project(item)
 		}
-		return out
+		return rows
 	}
-	return projectObject(data, split)
+	return project(data)
 }
 
 // splitFields flattens comma-separated field lists and drops empty entries.
 func splitFields(fields []string) []string {
 	var out []string
 	for _, f := range fields {
-		for _, p := range strings.Split(f, ",") {
+		for p := range strings.SplitSeq(f, ",") {
 			if p = strings.Trim(strings.TrimSpace(p), "."); p != "" {
 				out = append(out, p)
 			}
@@ -159,31 +161,35 @@ func normalize(v any) any {
 	return out
 }
 
-// ProjectTableFields keeps requested dot paths as column names. JSON output
-// continues to use ProjectFields to preserve the provider's nesting.
+// ProjectTableFields keeps requested dot paths as column names.
 func ProjectTableFields(data any, fields []string) any {
-	paths := splitFields(fields)
-	if len(paths) == 0 {
+	keys := splitFields(fields)
+	if len(keys) == 0 {
 		return data
 	}
-	project := func(item any) any {
-		if _, ok := item.(map[string]any); !ok {
+	return mapItems(data, tableProjection(keys))
+}
+
+func tableProjection(keys []string) func(any) any {
+	paths := fieldPaths(keys)
+	return func(item any) any {
+		if _, ok := item.(map[string]any); !ok || len(keys) == 0 {
 			return item
 		}
-		row := map[string]any{}
-		for _, p := range paths {
-			if v, ok := lookup(item, strings.Split(p, ".")); ok {
-				row[p] = v
+		row := make(map[string]any, len(keys))
+		for i, path := range paths {
+			if v, ok := lookup(item, path); ok {
+				row[keys[i]] = v
 			}
 		}
 		return row
 	}
-	if list, ok := data.([]any); ok {
-		rows := make([]any, len(list))
-		for i, item := range list {
-			rows[i] = project(item)
-		}
-		return rows
+}
+
+func fieldPaths(keys []string) [][]string {
+	paths := make([][]string, len(keys))
+	for i, key := range keys {
+		paths[i] = strings.Split(key, ".")
 	}
-	return project(data)
+	return paths
 }

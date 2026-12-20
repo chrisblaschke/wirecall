@@ -243,9 +243,10 @@ func scan(report *contracts.SkillAuditReport, file string, r io.Reader, opts Opt
 		}
 	}
 	report.FilesScanned++
-	var lastLine [len(catalog)]int
+	rules := catalog()
+	lastLine := make([]int, len(rules))
 	clauses(string(data), func(line int, clause string) {
-		for i, rule := range catalog {
+		for i, rule := range rules {
 			if lastLine[i] == line || (rule.Severity == contracts.SeverityLow && !opts.IncludeLow) {
 				continue
 			}

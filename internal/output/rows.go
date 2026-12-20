@@ -1,7 +1,7 @@
 package output
 
 import (
-	"slices"
+	"cmp"
 	"strings"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
@@ -13,7 +13,7 @@ type SearchRow struct {
 }
 
 func RowFor(p contracts.ProviderSpec, op contracts.OperationSpec) SearchRow {
-	return SearchRow{op.ID, p.ID, op.Name, op.Summary, firstNonEmpty(op.Category, p.Category), op.Method, p.Auth.Required()}
+	return SearchRow{op.ID, p.ID, op.Name, op.Summary, cmp.Or(op.Category, p.Category), op.Method, p.Auth.Required()}
 }
 
 // InputTemplate returns a starting JSON input: example, then default, then
@@ -82,22 +82,4 @@ func ExampleCommand(op contracts.OperationSpec) string {
 // shellQuote wraps s in single quotes for POSIX shells.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }

@@ -46,6 +46,13 @@ func (s *fakeSession) Summary() contracts.NetworkSummary {
 }
 func (s *fakeSession) Close() error { s.closed = true; return nil }
 
+func TestAPISources(t *testing.T) {
+	e, _ := Default().Lookup([]string{"api", "run"})
+	if spec := e.Spec(); len(spec.Sources) != 23 || spec.Validate() != nil {
+		t.Fatalf("incomplete api run sources: %+v", spec.Sources)
+	}
+}
+
 func TestRegistry(t *testing.T) {
 	r := NewRegistry()
 	r.Register(fakeEngine{spec: spec("web", "scrape")})
@@ -55,6 +62,10 @@ func TestRegistry(t *testing.T) {
 	r.Register(fakeEngine{spec: s2})
 	if all := r.All(); len(all) != 3 || all[0].Spec().Name() != "company enrich" || all[2].Spec().Name() != "web scrape" {
 		t.Fatal("All order")
+	}
+	r.Register(fakeEngine{spec: spec("web beta", "arg")})
+	if r.All()[2].Spec().Name() != "web scrape" {
+		t.Fatal("path ordering lost component boundaries")
 	}
 	if _, ok := r.Lookup([]string{"web", "scrape"}); !ok {
 		t.Fatal("Lookup")
@@ -158,9 +169,6 @@ func TestRunEdgeCases(t *testing.T) {
 	if !res.OK || res.Items == nil || res.Warnings == nil || res.UntrustedProviderOutput {
 		t.Fatalf("local result %+v", res)
 	}
-	saved := sessionFactory
-	SetSessionFactory(nil)
-	defer SetSessionFactory(saved)
 	res = a.Run(context.Background(), []string{"boom", "now"}, contracts.Input{}, Options{})
 	if res.OK || !strings.Contains(res.Error.Message, "not wired") {
 		t.Fatalf("unwired transport %+v", res.Error)

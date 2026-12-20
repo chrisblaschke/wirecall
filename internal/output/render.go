@@ -1,9 +1,11 @@
 package output
 
 import (
+	"cmp"
 	"encoding/csv"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -63,7 +65,7 @@ func (f *Formatter) RenderEngineResult(w io.Writer, r c.EngineResult) error {
 			for _, x := range r.Items {
 				m, _ := normalize(x).(map[string]any)
 				if content, ok := m["content"].(string); ok && content != "" {
-					ew.println("\n### ", Safe(firstNonEmpty(scalar(m["title"]), scalar(m["url"]))), "\n\n", Safe(scalar(m["url"])), "\n\n", Safe(content), "\n")
+					ew.println("\n### ", Safe(cmp.Or(scalar(m["title"]), scalar(m["url"]))), "\n\n", Safe(scalar(m["url"])), "\n\n", Safe(content), "\n")
 				} else {
 					f.table(ew, []any{x})
 				}
@@ -158,11 +160,12 @@ func records(items []any, fields []string, human bool) ([]map[string]any, []stri
 	if human && len(keys) == 0 && len(items) > 0 {
 		keys = strings.Fields(displayFields(items[0]))
 	}
+	project := tableProjection(keys)
 	rows := make([]map[string]any, 0, len(items))
 	seen := map[string]bool{}
 	for _, x := range items {
 		obj := normalize(x)
-		row, ok := ProjectTableFields(obj, keys).(map[string]any)
+		row, ok := project(obj).(map[string]any)
 		if !ok {
 			row = map[string]any{"value": obj}
 		}
@@ -186,7 +189,7 @@ func records(items []any, fields []string, human bool) ([]map[string]any, []stri
 		rows = append(rows, row)
 	}
 	if len(keys) == 0 {
-		keys = sortedKeys(seen)
+		keys = slices.Sorted(maps.Keys(seen))
 	} else if human && len(fields) == 0 {
 		keys = slices.DeleteFunc(keys, func(k string) bool { return !seen[k] })
 		if seen["via"] {
@@ -305,11 +308,7 @@ func (f *Formatter) RenderEnginePlan(w io.Writer, p c.EnginePlan) error {
 	return ew.err
 }
 
-func (f *Formatter) RenderSources(w io.Writer, engines []c.Engine) error {
-	specs := make([]c.EngineSpec, 0, len(engines))
-	for _, e := range engines {
-		specs = append(specs, e.Spec())
-	}
+func (f *Formatter) RenderSources(w io.Writer, specs []c.EngineSpec) error {
 	if f.Format == FormatJSONL {
 		return writeLines(w, specs)
 	}

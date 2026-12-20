@@ -7,8 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/chrisblaschke/wirecall/connectors"
-	"github.com/chrisblaschke/wirecall/internal/catalog"
+	"github.com/chrisblaschke/wirecall/internal/app"
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/integrations"
 	"github.com/chrisblaschke/wirecall/internal/mcp"
@@ -83,26 +82,27 @@ func (cmd *command) local(name string, argv []string) error {
 			return json(map[string]string{"version": c.Version, "schema_version": c.SchemaVersion})
 		}
 		_, err = fmt.Fprintln(cmd.out, "wirecall", c.Version)
-	case "commands":
-		specs := []c.EngineSpec{}
-		for _, e := range cmd.app.Registry.All() {
-			specs = append(specs, e.Spec())
+	case "commands", "sources":
+		if name == "commands" && !machine {
+			return cmd.list(nil)
 		}
-		if machine {
+		engines := cmd.engines(pos)
+		specs := make([]c.EngineSpec, len(engines))
+		for i, u := range engines {
+			specs[i] = u.Engine.Spec()
+		}
+		if name == "commands" {
 			return json(specs)
 		}
-		return cmd.list(nil)
+		if len(specs) == 0 {
+			return c.UsageError("no matching engines")
+		}
+		return fm.RenderSources(cmd.out, specs)
 	case "schema":
 		if e, ok := cmd.app.Registry.Lookup(pos); ok {
 			return json(e.Spec())
 		}
 		return bad
-	case "sources":
-		engines := cmd.engines(pos)
-		if len(engines) == 0 {
-			return c.UsageError("no matching engines")
-		}
-		return fm.RenderSources(cmd.out, engines)
 	case "completions":
 		if len(pos) != 1 {
 			return bad
@@ -121,10 +121,7 @@ func (cmd *command) local(name string, argv []string) error {
 		}
 		return server.ServeStdio(cmd.ctx, cmd.in, cmd.out)
 	case "api browse":
-		cat, err := catalog.LoadFS(connectors.FS)
-		if err != nil {
-			return err
-		}
+		cat := app.EmbeddedCatalog()
 		in, _ := cmd.in.(*os.File)
 		if !fm.IsTTY || f.opts.Config.Term == "dumb" {
 			in = nil
@@ -200,10 +197,7 @@ func (cmd *command) local(name string, argv []string) error {
 			return bad
 		}
 		if origins {
-			cat, err := catalog.LoadFS(connectors.FS)
-			if err != nil {
-				return err
-			}
+			cat := app.EmbeddedCatalog()
 			all := cmd.app.Registry.AllFixedOrigins()
 			for _, entry := range cat.AllowedOrigins() {
 				all = append(all, entry.Origin)

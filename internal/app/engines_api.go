@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/chrisblaschke/wirecall/connectors"
 	"github.com/chrisblaschke/wirecall/internal/catalog"
@@ -15,18 +16,41 @@ import (
 	"github.com/chrisblaschke/wirecall/internal/search"
 )
 
-type apiEngine struct {
-	spec    c.EngineSpec
-	catalog *catalog.Catalog
-	index   *search.Index
-}
+var loadCatalog = sync.OnceValues(func() (*catalog.Catalog, error) {
+	return catalog.LoadFS(connectors.FS)
+})
 
-func init() {
-	cat, err := catalog.LoadFS(connectors.FS)
+// EmbeddedCatalog validates the compiled-in manifests on first use. A broken
+// build must fail before publishing a spec or opening a transport session.
+func EmbeddedCatalog() *catalog.Catalog {
+	cat, err := loadCatalog()
 	if err != nil {
 		panic(err)
 	}
-	index := search.NewIndex(cat)
+	return cat
+}
+
+var searchIndex = sync.OnceValue(func() *search.Index {
+	return search.NewIndex(EmbeddedCatalog())
+})
+
+type apiEngine struct {
+	spec c.EngineSpec
+	full func() c.EngineSpec
+}
+
+// Usage exposes the command metadata needed for flags and help, without
+// materializing provider sources. Execution always uses Engine.Spec().
+type Usage struct{ Engine c.Engine }
+
+func (u Usage) Spec() c.EngineSpec {
+	if e, ok := u.Engine.(apiEngine); ok {
+		return e.spec
+	}
+	return u.Engine.Spec()
+}
+
+func init() {
 	operation := c.ArgSpec{Name: "op", Help: "Catalog operation ID", Kind: c.ArgString, Positional: true, Required: true}
 	register := func(name, summary, sample string, args ...c.ArgSpec) {
 		ex := c.Example{Title: summary, CLI: "wirecall api " + name, Args: map[string]any{}}
@@ -35,6 +59,7 @@ func init() {
 			ex.Args[args[0].Name] = sample
 		}
 		s := c.EngineSpec{Path: []string{"api", name}, Summary: summary, Args: args, Examples: []c.Example{ex}, ItemType: c.ItemRecord}
+		full := func() c.EngineSpec { return s }
 		switch name {
 		case "search":
 			s.MCP = &c.MCPSpec{Tool: "api_search", Title: summary, Description: summary, ReadOnly: true}
@@ -43,11 +68,9 @@ func init() {
 		case "run":
 			s.MCP = &c.MCPSpec{Tool: "api_call", Title: summary, Description: summary, ReadOnly: true, OpenWorld: true}
 			s.MaxRequests = 50
-			for _, p := range cat.Providers() {
-				s.Sources = append(s.Sources, c.SourceSpec{ID: p.ID, Origins: p.AllowedOrigins, Sends: []string{"selected operation parameters (see api inspect)"}, Default: true})
-			}
+			full = sync.OnceValue(func() c.EngineSpec { return withProviders(s) })
 		}
-		Register(apiEngine{s, cat, index})
+		defaultRegistry.register(s, apiEngine{s, full})
 	}
 	register("providers", "List the embedded public API providers", "")
 	register("inspect", "Show a catalog operation and its input schema", "hackernews.front_page", operation)
@@ -64,10 +87,25 @@ func init() {
 		c.ArgSpec{Name: "max-pages", Help: "Maximum pages with --all-pages", Kind: c.ArgInt, Min: new(1), Max: new(50)})
 }
 
-func (e apiEngine) Spec() c.EngineSpec { return e.spec }
+func (e apiEngine) Spec() c.EngineSpec { return e.full() }
 
-func (e apiEngine) build(in c.Input) (*plan.BuiltPlan, *c.PaginationSpec, string, error) {
-	op, provider, ok := e.catalog.OperationWithProvider(in.String("op"))
+func withProviders(s c.EngineSpec) c.EngineSpec {
+	providers := EmbeddedCatalog().Providers()
+	if len(providers) == 0 {
+		panic("empty embedded catalog")
+	}
+	s.Sources = make([]c.SourceSpec, 0, len(providers))
+	for _, p := range providers {
+		s.Sources = append(s.Sources, c.SourceSpec{ID: p.ID, Origins: p.AllowedOrigins, Sends: []string{"selected operation parameters (see api inspect)"}, Default: true})
+	}
+	if err := s.Validate(); err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func (e apiEngine) build(cat *catalog.Catalog, in c.Input) (*plan.BuiltPlan, *c.PaginationSpec, string, error) {
+	op, provider, ok := cat.OperationWithProvider(in.String("op"))
 	if !ok {
 		return nil, nil, "", c.UsageError("unknown catalog operation; try api search")
 	}
@@ -108,10 +146,11 @@ func (e apiEngine) build(in c.Input) (*plan.BuiltPlan, *c.PaginationSpec, string
 }
 
 func (e apiEngine) Plan(in c.Input) (c.EnginePlan, error) {
+	cat := EmbeddedCatalog()
 	p := c.EnginePlan{Command: e.spec.Name()}
 	switch e.spec.Path[1] {
 	case "inspect", "run":
-		b, _, _, err := e.build(in)
+		b, _, _, err := e.build(cat, in)
 		if err != nil || b == nil {
 			return p, err
 		}
@@ -126,19 +165,20 @@ func (e apiEngine) Plan(in c.Input) (c.EnginePlan, error) {
 }
 
 func (e apiEngine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
+	cat := EmbeddedCatalog()
 	r := c.NewResult(e.spec.Name())
 	switch e.spec.Path[1] {
 	case "providers":
-		for _, p := range e.catalog.Providers() {
+		for _, p := range cat.Providers() {
 			r.Add(p)
 		}
 	case "search":
 		q := search.Query{Text: in.String("query"), Provider: in.String("provider"), Category: in.String("category"), Tag: in.String("tag"), NoKeyOnly: in.Bool("no-key", false), Limit: in.Limit}
-		for _, hit := range e.index.Search(q) {
+		for _, hit := range searchIndex().Search(q) {
 			r.Add(hit)
 		}
 	case "inspect":
-		op, _, ok := e.catalog.OperationWithProvider(in.String("op"))
+		op, _, ok := cat.OperationWithProvider(in.String("op"))
 		if !ok {
 			r.Fail(c.UsageError("unknown catalog operation; try api search"))
 		} else {
@@ -147,7 +187,7 @@ func (e apiEngine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResul
 	case "run":
 		// Never echo raw -i or --arg values into the result envelope.
 		r.Query = map[string]any{"op": in.String("op")}
-		b, pg, path, err := e.build(in)
+		b, pg, path, err := e.build(cat, in)
 		if err == nil {
 			err = runPages(ctx, env.Net, &r, b, pg, path)
 		}

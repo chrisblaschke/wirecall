@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/chrisblaschke/wirecall/internal/config"
@@ -48,35 +47,6 @@ type SessionOptions struct {
 	MCP         bool                     // MCP surface: no local backend, MCP caps
 }
 
-// SessionFactory opens a session. session.go registers the real one with
-// SetSessionFactory from init(); tests install fakes.
-type SessionFactory func(SessionOptions) (Session, error)
-
-// SearcherFactory builds the WebSearcher engines use for search-engine
-// fallbacks, over the session's Net. engines_web.go (B2) registers it.
-// backend is nil when WIRECALL_SEARCH_URL is unset or the caller is MCP.
-type SearcherFactory func(net contracts.Net, backend *config.SearchBackend) contracts.WebSearcher
-
-var (
-	factoryMu       sync.RWMutex
-	sessionFactory  SessionFactory
-	searcherFactory SearcherFactory
-)
-
-// SetSessionFactory installs the process-wide session constructor.
-func SetSessionFactory(f SessionFactory) {
-	factoryMu.Lock()
-	defer factoryMu.Unlock()
-	sessionFactory = f
-}
-
-// SetSearcherFactory installs the process-wide web searcher constructor.
-func SetSearcherFactory(f SearcherFactory) {
-	factoryMu.Lock()
-	defer factoryMu.Unlock()
-	searcherFactory = f
-}
-
 // Options are per-invocation caller choices.
 type Options struct {
 	Config      config.Env
@@ -84,32 +54,19 @@ type Options struct {
 	Timeout     time.Duration // 0 uses the spec default (60s)
 	TraceNet    bool
 	OnEvent     func(contracts.NetEvent)
-	Progress    func(string)
 	MCP         bool
 }
 
-// App binds a registry to session and searcher factories. The zero value is
-// not usable; call New.
+// App binds a registry to per-app session and searcher constructors.
 type App struct {
 	Registry *Registry
-	Sessions SessionFactory  // nil: use the process-wide factory
-	Searcher SearcherFactory // nil: use the process-wide factory
+	Sessions func(SessionOptions) (Session, error)
+	Searcher func(contracts.Net, *config.SearchBackend) contracts.WebSearcher
 }
 
-// New returns an App over the default registry and process-wide factories.
-func New() *App { return &App{Registry: Default()} }
-
-func (a *App) factories() (SessionFactory, SearcherFactory) {
-	factoryMu.RLock()
-	defer factoryMu.RUnlock()
-	s, w := a.Sessions, a.Searcher
-	if s == nil {
-		s = sessionFactory
-	}
-	if w == nil {
-		w = searcherFactory
-	}
-	return s, w
+// New wires the default engines to the network boundary.
+func New() *App {
+	return &App{Registry: Default(), Sessions: newSession, Searcher: newSearcher}
 }
 
 func (a *App) lookup(path []string) (contracts.Engine, error) {
@@ -155,7 +112,7 @@ func (a *App) Run(ctx context.Context, path []string, in contracts.Input, opts O
 	}
 	spec := e.Spec()
 	command = spec.Name()
-	var warnings []string
+	warnings := []string{}
 	in = normalize(spec, in, &warnings)
 
 	maxReq := opts.MaxRequests
@@ -181,14 +138,13 @@ func (a *App) Run(ctx context.Context, path []string, in contracts.Input, opts O
 	defer cancel()
 
 	var sess Session = denyNet{}
-	newSession, newSearcher := a.factories()
 	if spec.MaxRequests > 0 {
-		if newSession == nil {
+		if a.Sessions == nil {
 			res = contracts.NewResult(command)
 			res.Fail(errors.New("network transport is not wired (internal/app/session.go)"))
 			return finish(res, command, start, nil, warnings, false)
 		}
-		s, err := newSession(SessionOptions{Command: command, Spec: spec, Input: in, Config: opts.Config,
+		s, err := a.Sessions(SessionOptions{Command: command, Spec: spec, Input: in, Config: opts.Config,
 			MaxRequests: maxReq, TraceNet: opts.TraceNet, OnEvent: opts.OnEvent, MCP: opts.MCP})
 		if err != nil {
 			res = contracts.NewResult(command)
@@ -199,13 +155,13 @@ func (a *App) Run(ctx context.Context, path []string, in contracts.Input, opts O
 	}
 	defer sess.Close()
 
-	env := contracts.Env{Net: guardedNet{sess}, Progress: opts.Progress}
-	if !in.NoIndex && newSearcher != nil && spec.MaxRequests > 0 {
+	env := contracts.Env{Net: guardedNet{sess}}
+	if !in.NoIndex && a.Searcher != nil && spec.MaxRequests > 0 {
 		backend := opts.Config.Search
 		if opts.MCP {
 			backend = nil
 		}
-		env.Search = newSearcher(env.Net, backend)
+		env.Search = a.Searcher(env.Net, backend)
 	}
 
 	func() {
@@ -231,14 +187,7 @@ func finish(res contracts.EngineResult, command string, start time.Time, sess Se
 	}
 	res.Count = len(res.Items)
 	res.Warnings = append(warnings, res.Warnings...)
-	if res.Warnings == nil {
-		res.Warnings = []string{}
-	}
-	if res.Error != nil {
-		res.OK = false
-	} else if !res.OK {
-		res.OK = true // engines that forgot NewResult still report success
-	}
+	res.OK = res.Error == nil
 	if sess != nil {
 		res.Network = sess.Summary()
 		if !trace {

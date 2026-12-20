@@ -184,9 +184,3 @@ type RateLimitSpec struct {
 	RequestsPerMinute int    `json:"requests_per_minute"`
 	Notes             string `json:"notes,omitempty"`
 }
-
-// CatalogReader looks up provider and operation definitions by ID.
-type CatalogReader interface {
-	Provider(id string) (ProviderSpec, bool)
-	Operation(id string) (OperationSpec, bool)
-}

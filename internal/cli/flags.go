@@ -85,7 +85,7 @@ func (f *flags) research(spec c.EngineSpec) {
 
 func split(s string) []string {
 	var out []string
-	for _, v := range strings.Split(s, ",") {
+	for v := range strings.SplitSeq(s, ",") {
 		if v = strings.TrimSpace(v); v != "" {
 			out = append(out, v)
 		}
@@ -177,9 +177,6 @@ func (f *flags) input(spec c.EngineSpec, pos []string) (c.Input, error) {
 		}
 		if a.Kind == c.ArgList {
 			in.Args[a.Name] = slices.Clone(in.List(a.Name))
-		}
-		if a.Kind == c.ArgKV {
-			in.Args[a.Name] = maps.Clone(in.KV(a.Name))
 		}
 		for _, v := range values {
 			if err := put(in.Args, a, v, true); err != nil {

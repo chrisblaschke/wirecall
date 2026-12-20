@@ -45,11 +45,8 @@ type RequestPlan struct {
 
 // ExecutionOptions are caller choices for one catalog operation.
 type ExecutionOptions struct {
-	DryRun     bool     `json:"dry_run"`
-	TraceNet   bool     `json:"trace_net"`
-	TimeoutMs  int      `json:"timeout_ms,omitempty"`
-	AllPages   bool     `json:"all_pages,omitempty"`
-	MaxPages   int      `json:"max_pages,omitempty"`
-	Fields     []string `json:"fields,omitempty"`
-	OutputFile string   `json:"output_file,omitempty"`
+	DryRun    bool `json:"dry_run"`
+	TimeoutMs int  `json:"timeout_ms,omitempty"`
+	AllPages  bool `json:"all_pages,omitempty"`
+	MaxPages  int  `json:"max_pages,omitempty"`
 }

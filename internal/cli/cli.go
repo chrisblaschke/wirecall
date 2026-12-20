@@ -74,7 +74,11 @@ func (cmd *command) dispatch(argv []string) error {
 		return cmd.help(nil, false)
 	}
 	if argv[0] == "help" {
-		return cmd.help(argv[1:], slices.Contains(argv, "--llm"))
+		llm := slices.Contains(argv, "--llm")
+		if e, ok := cmd.app.Registry.Lookup(argv[1:]); ok && !llm {
+			return cmd.specHelp(app.Usage{Engine: e}.Spec())
+		}
+		return cmd.help(argv[1:], llm)
 	}
 	if argv[0] == "lookup" {
 		spec := c.EngineSpec{
@@ -86,13 +90,13 @@ func (cmd *command) dispatch(argv []string) error {
 	}
 	for i := 1; i <= len(argv); i++ {
 		if e, ok := cmd.app.Registry.Lookup(argv[:i]); ok {
-			return cmd.research(e.Spec(), slices.Concat(prefix, argv[i:]))
+			return cmd.research(app.Usage{Engine: e}.Spec(), slices.Concat(prefix, argv[i:]))
 		}
 	}
 	if argv[0] == "api" && len(argv) > 1 && argv[1] == "browse" {
 		return cmd.local("api browse", slices.Concat(prefix, argv[2:]))
 	}
-	if len(cmd.engines(argv[:1])) > 0 || argv[0] == "api" {
+	if _, local := usage[argv[0]]; !local && (argv[0] == "api" || len(cmd.engines(argv[:1])) > 0) {
 		if len(argv) > 1 && argv[1] != "--help" && argv[1] != "-h" {
 			return c.UsageError("unknown command: " + strings.Join(argv[:2], " "))
 		}
@@ -101,11 +105,15 @@ func (cmd *command) dispatch(argv []string) error {
 	return cmd.local(argv[0], slices.Concat(prefix, argv[1:]))
 }
 
-func (cmd *command) engines(path []string) []c.Engine {
-	return slices.DeleteFunc(cmd.app.Registry.All(), func(e c.Engine) bool {
-		p := e.Spec().Path
-		return len(p) < len(path) || !slices.Equal(p[:len(path)], path)
-	})
+func (cmd *command) engines(path []string) []app.Usage {
+	var matches []app.Usage
+	for _, e := range cmd.app.Registry.All() {
+		u := app.Usage{Engine: e}
+		if p := u.Spec().Path; len(p) >= len(path) && slices.Equal(p[:len(path)], path) {
+			matches = append(matches, u)
+		}
+	}
+	return matches
 }
 
 func (cmd *command) research(spec c.EngineSpec, argv []string) error {
@@ -145,21 +153,18 @@ func (cmd *command) research(spec c.EngineSpec, argv []string) error {
 	if f.opts.TraceNet {
 		f.opts.OnEvent = func(e c.NetEvent) { mu.Lock(); defer mu.Unlock(); output.WriteJSON(cmd.stderr, e, false) }
 	}
-	if !f.quiet && output.IsTerminal(cmd.stderr) && fm.Format != output.FormatJSONL && batch < 0 {
-		f.opts.Progress = func(s string) { mu.Lock(); defer mu.Unlock(); fmt.Fprintln(cmd.stderr, output.Safe(s)) }
-	}
+	showRoute := spec.Name() == "lookup" && !f.quiet && batch < 0 && fm.Format != output.FormatJSONL && output.IsTerminal(cmd.stderr)
 	if batch >= 0 {
 		fm.Format = output.FormatJSONL
 		fm.Color = false
 	}
 	write := func(w io.Writer) error {
-		lookup := spec.Name() == "lookup"
 		invoke := func(pos []string) error {
 			spec, in, err := cmd.resolve(spec, pos)
 			var p c.EnginePlan
 			var r c.EngineResult
-			if err == nil && lookup && f.opts.Progress != nil {
-				f.opts.Progress("lookup → " + spec.Name())
+			if err == nil && showRoute {
+				fmt.Fprintln(cmd.stderr, "lookup →", output.Safe(spec.Name()))
 			}
 			if err == nil && f.dry {
 				p, err = cmd.app.Plan(spec.Path, in)

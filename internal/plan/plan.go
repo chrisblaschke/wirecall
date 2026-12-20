@@ -30,8 +30,6 @@ type BuiltPlan struct {
 	ResolvedPath    string              `json:"-"`
 	QueryParams     map[string][]string `json:"-"`
 	Headers         map[string]string   `json:"-"`
-	EffectiveAuth   contracts.AuthSpec  `json:"-"`
-	AllowedOrigins  []string            `json:"-"`
 	EffectiveArgs   map[string]any      `json:"-"`
 	sensitiveParams []string
 }
@@ -89,8 +87,8 @@ func (p Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSp
 		auth.Type = contracts.AuthNone
 	}
 	b := &BuiltPlan{
-		EffectiveAuth: auth, AllowedOrigins: slices.Clone(provider.AllowedOrigins), EffectiveArgs: make(map[string]any),
-		QueryParams: make(url.Values), Headers: make(map[string]string),
+		EffectiveArgs: make(map[string]any),
+		QueryParams:   make(url.Values), Headers: make(map[string]string),
 	}
 	pub := &b.Public
 	*pub = contracts.RequestPlan{ProviderID: provider.ID, OperationID: op.ID, Method: op.Method, Origin: op.Origin,

@@ -1,6 +1,7 @@
 package output
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"os/signal"
@@ -480,7 +481,7 @@ func (b *browser) detail(width int) []string {
 	r := it.Row
 	var out []string
 	add := func(code, s string) { out = append(out, paint(b.color, code, truncate(s, width))) }
-	add(sgrBold, firstNonEmpty(r.Name, r.OperationID))
+	add(sgrBold, cmp.Or(r.Name, r.OperationID))
 	if meta := strings.Join(slices.DeleteFunc([]string{it.ProviderName, r.Category}, func(s string) bool { return s == "" }), " · "); meta != "" {
 		add(sgrDim, meta)
 	}

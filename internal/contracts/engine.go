@@ -343,17 +343,9 @@ func (in Input) UseSource(src SourceSpec) bool {
 
 // Env is everything an engine may touch at run time.
 type Env struct {
-	Net      Net
-	Search   WebSearcher      // nil when --no-index or no searcher is wired
-	Progress func(msg string) // nil-safe via Env.Report
-	Now      func() time.Time // nil means time.Now
-}
-
-// Report sends a progress line if a sink is configured.
-func (e Env) Report(msg string) {
-	if e.Progress != nil {
-		e.Progress(msg)
-	}
+	Net    Net
+	Search WebSearcher      // nil when --no-index or no searcher is wired
+	Now    func() time.Time // nil means time.Now
 }
 
 // Time returns the current time from Now or the wall clock.
