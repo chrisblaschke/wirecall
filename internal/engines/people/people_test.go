@@ -26,6 +26,49 @@ func TestExamples(t *testing.T) {
 	}
 }
 
+func TestSiteSubjectAndTeamCards(t *testing.T) {
+	const u = "https://example.org/team"
+	f := nettest.New().AddHTML(u, `<h1>李</h1><script type="application/ld+json">{"@graph":[
+	{"@type":"Person","name":"Author","@id":"#author","url":"/authors/editor"},
+	{"@type":"Article","author":{"@id":"#author"}},
+	{"@type":["https://schema.org/Person"],"name":"李","worksFor":{"@id":"#lab"}},
+	{"@id":"#lab","name":"Lab"}
+	]}</script><article><h2>News and updates</h2><p>Latest events</p></article>
+	<article class="member"><h3>A</h3><p>Guest</p></article><article><h3>B</h3><span class="role">Director</span></article>
+	<article><h3>C</h3><a href="https://github.com/user">Code</a></article>`)
+	if got, err := site(t.Context(), f, "directed", u, false); err != nil || len(got) != 1 || got[0].Name != "李" || got[0].Company != "Lab" {
+		t.Fatal(got, err)
+	}
+	if got, err := site(t.Context(), f, "directed", u, true); err != nil || len(got) != 5 || got[2].Name != "A" || got[3].Name != "B" || got[4].Name != "C" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestFindAllFailedEmptyAndOptional(t *testing.T) {
+	f := nettest.New()
+	f.OnFetch = func(_ context.Context, q c.HTTPRequest) (*c.HTTPResponse, error) {
+		if q.Source == gh.ID {
+			return nil, c.PolicyError("blocked by policy")
+		}
+		return nil, nil
+	}
+	e := Engine{Kind: "find"}
+	in := c.Input{Args: map[string]any{"name": "Ada"}, Sources: []string{gh.ID, oa.ID}}
+	if r := e.Run(t.Context(), in, f.Env()); r.ExitCode() != c.ExitPolicy || len(r.Sources) != 2 || f.Count("search") != 0 {
+		t.Fatal(r)
+	}
+	in.Sources = []string{oa.ID}
+	f.AddJSON(alex+"/authors?search=Ada&per-page=10", `{"results":[]}`)
+	if r := e.Run(t.Context(), in, f.Env()); !r.OK || r.Partial || r.Count != 0 || len(r.Sources) != 1 || r.Sources[0].Status != c.SourceEmpty {
+		t.Fatal(r)
+	}
+	f.AddHTML("https://example.org/bio", "<h1>Kim</h1>")
+	in.Args = map[string]any{"target": "https://example.org/bio"}
+	if r := (Engine{Kind: "enrich"}).Run(t.Context(), in, f.Env()); !r.OK || !r.Partial || r.Count != 1 || r.Items[0].(c.Person).Name != "Kim" {
+		t.Fatal(r)
+	}
+}
+
 func TestFind(t *testing.T) {
 	f := nettest.New()
 	f.OnFetch = func(_ context.Context, r c.HTTPRequest) (*c.HTTPResponse, error) {

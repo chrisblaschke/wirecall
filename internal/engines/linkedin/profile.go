@@ -16,15 +16,6 @@ import (
 
 type object = map[string]any
 
-func list(x any) []any {
-	if x == nil {
-		return nil
-	}
-	if a, ok := x.([]any); ok {
-		return a
-	}
-	return []any{x}
-}
 func value(x any) string {
 	switch v := x.(type) {
 	case string:
@@ -42,7 +33,7 @@ func value(x any) string {
 }
 func values(x any) []string {
 	var out []string
-	for _, item := range list(x) {
+	for _, item := range htmlx.LDValues(x) {
 		if s := value(item); s != "" {
 			out = append(out, s)
 		}
@@ -62,13 +53,12 @@ func address(x any) string {
 	}
 	return cmp.Or(strings.Join(parts, ", "), value(v))
 }
-func structured(doc *htmlx.Node, kind string) object {
-	for _, v := range htmlx.ExtractJSONLD(doc) {
-		if slices.Contains(values(v["@type"]), kind) {
-			return v
-		}
+func imageURL(g htmlx.LDGraph, x any) string {
+	v := g.ResolveRef(x)
+	if img, ok := v.(object); ok {
+		return cmp.Or(value(img["url"]), value(img["contentUrl"]))
 	}
-	return nil
+	return value(v)
 }
 
 var followerRE = regexp.MustCompile(`(?i)([0-9][0-9,]*)\s+followers\b`)
@@ -117,7 +107,7 @@ func splitTitle(title string) (name, role, employer string) {
 }
 
 // PersonFromLD is shared with the public team-page reader.
-func PersonFromLD(v object, src, u string) c.Person {
+func PersonFromLD(g htmlx.LDGraph, v object, src, u string) c.Person {
 	p := c.Person{
 		Name:       value(v["name"]),
 		FirstName:  value(v["givenName"]),
@@ -125,8 +115,8 @@ func PersonFromLD(v object, src, u string) c.Person {
 		Title:      value(v["jobTitle"]),
 		Headline:   value(v["headline"]),
 		About:      value(v["description"]),
-		ImageURL:   value(v["image"]),
-		Location:   address(v["address"]),
+		ImageURL:   imageURL(g, v["image"]),
+		Location:   address(g.ResolveRef(v["address"])),
 		SameAs:     values(v["sameAs"]),
 		Skills:     values(v["knowsAbout"]),
 		Languages:  values(v["knowsLanguage"]),
@@ -156,10 +146,10 @@ func PersonFromLD(v object, src, u string) c.Person {
 	for _, mail := range values(v["email"]) {
 		p.Emails = append(p.Emails, strings.TrimPrefix(mail, "mailto:"))
 	}
-	for _, x := range list(v["worksFor"]) {
-		role, _ := x.(object)
+	for _, x := range htmlx.LDValues(v["worksFor"]) {
+		role, _ := g.ResolveRef(x).(object)
 		org := role
-		if nested, ok := role["worksFor"].(object); ok {
+		if nested, ok := g.ResolveRef(role["worksFor"]).(object); ok {
 			org = nested
 		}
 		item := c.ExperienceItem{
@@ -183,9 +173,10 @@ func PersonFromLD(v object, src, u string) c.Person {
 		}
 		p.Experience = append(p.Experience, item)
 	}
-	for _, x := range list(v["alumniOf"]) {
+	for _, x := range htmlx.LDValues(v["alumniOf"]) {
+		x = g.ResolveRef(x)
 		a, _ := x.(object)
-		school := cmp.Or(value(a["alumniOf"]), value(x))
+		school := cmp.Or(value(g.ResolveRef(a["alumniOf"])), value(x))
 		if school != "" {
 			p.Education = append(p.Education, c.EducationItem{School: school, Start: date(value(a["startDate"])), End: date(value(a["endDate"]))})
 		}
@@ -263,12 +254,14 @@ func history(doc *htmlx.Node, p *c.Person, u string) {
 }
 
 func parseProfile(doc *htmlx.Node, u string) c.Person {
-	p := PersonFromLD(structured(doc, "Person"), Profile.ID, u)
+	graph := htmlx.Entities(doc)
 	meta := htmlx.ExtractMeta(doc, u)
 	name, title, employer := splitTitle(cmp.Or(meta.OpenGraph["title"], meta.Title))
+	heading := cmp.Or(doc.First(".top-card-layout__title,h1").Text(), name)
+	p := PersonFromLD(graph, graph.Select(u, heading, "Person"), Profile.ID, u)
 	text := meta.Description + " " + doc.Text()
 	h := c.Person{
-		Name:        cmp.Or(doc.First(".top-card-layout__title,h1").Text(), name),
+		Name:        heading,
 		Headline:    doc.First(".top-card-layout__headline,.top-card-layout__first-subline,.headline").Text(),
 		Title:       title,
 		Company:     employer,

@@ -161,7 +161,8 @@ func subdomains(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 }
 
 func resolveSubdomains(ctx context.Context, net c.Net, records []c.SubdomainRecord, r *c.EngineResult) {
-	errs := make([]error, len(records))
+	families := [...]string{"A", "AAAA"}
+	errs := make([][2]error, len(records))
 	slots := make(chan struct{}, 6)
 	var wg sync.WaitGroup
 	for i := range records {
@@ -169,34 +170,28 @@ func resolveSubdomains(ctx context.Context, net c.Net, records []c.SubdomainReco
 		wg.Go(func() {
 			defer func() { <-slots }()
 			var ips []string
-			var lastErr error
-			var anyAnswered bool
-			for _, qtype := range []string{"A", "AAAA"} {
+			for j, qtype := range families {
 				ans, err := net.Resolve(ctx, c.DNSQuery{Name: records[i].Name, Type: qtype})
-				if err != nil {
-					lastErr = err
-					continue
-				}
-				anyAnswered = true
+				errs[i][j] = err
 				for _, ip := range ans.Records {
 					if !slices.Contains(ips, ip) {
 						ips = append(ips, ip)
 					}
 				}
 			}
-			if !anyAnswered && lastErr != nil {
-				errs[i] = lastErr
-				return
-			}
-			resolved := len(ips) > 0
-			records[i].Resolves = &resolved
 			records[i].IPs = ips
 		})
 	}
 	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			r.Warn(fmt.Sprintf("resolve %s: %v", records[i].Name, err), true)
+	for i, pair := range errs {
+		resolved := len(records[i].IPs) > 0
+		if resolved || pair[0] == nil && pair[1] == nil {
+			records[i].Resolves = &resolved
+		}
+		for j, err := range pair {
+			if err != nil {
+				r.Warn(fmt.Sprintf("resolve %s %s: %v", records[i].Name, families[j], err), true)
+			}
 		}
 	}
 }

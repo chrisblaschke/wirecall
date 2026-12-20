@@ -33,8 +33,8 @@ func (s *Searcher) SearchDetailed(ctx context.Context, q contracts.SearchQuery) 
 	rep := contracts.SearchReport{Hits: hits}
 	for _, row := range rows {
 		rep.Sources = append(rep.Sources, row.status)
-		if row.err != nil {
-			rep.Warnings = append(rep.Warnings, row.status.ID+": "+row.err.Error())
+		if row.status.Reason != "" {
+			rep.Warnings = append(rep.Warnings, row.status.ID+": "+row.status.Reason)
 		}
 	}
 	return rep, err
@@ -63,7 +63,7 @@ func (s *Searcher) query(ctx context.Context, engine string, q contracts.SearchQ
 	}
 	var hits []contracts.SearchHit
 	if err == nil {
-		hits, err = parse(engine, r)
+		hits, status.Reason, err = parse(engine, r)
 		if err == nil {
 			hits = filter(hits, filterQuery)
 		}

@@ -107,14 +107,14 @@ func dns(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 				spfChecked = true
 				d.TXT = a.Records
 				for _, v := range a.Records {
-					if strings.HasPrefix(strings.ToLower(v), "v=spf1") {
+					if fields := strings.Fields(v); len(fields) > 0 && strings.EqualFold(fields[0], "v=spf1") {
 						d.SPF = v
 					}
 				}
 			case strings.HasPrefix(q.Name, "_dmarc."):
 				dmarcChecked = true
 				for _, v := range a.Records {
-					if strings.HasPrefix(strings.ToLower(v), "v=dmarc1") {
+					if tag, _, _ := strings.Cut(v, ";"); strings.EqualFold(strings.TrimSpace(tag), "v=DMARC1") {
 						d.DMARC = v
 					}
 				}

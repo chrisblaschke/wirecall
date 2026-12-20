@@ -160,6 +160,9 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 			p.Targets = append(p.Targets, c.PlannedAction{Kind: c.EventHTTP, Class: c.ClassFixed, Source: src.ID, Method: "GET", Target: o, Sends: src.Sends})
 		}
 	}
+	if e.Kind == "search" && len(p.Targets) == 0 && (len(e.Index) > 0 || in.NoIndex || jobMode) {
+		return p, c.UsageError("no eligible LinkedIn search sources")
+	}
 	return p, nil
 }
 

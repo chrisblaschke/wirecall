@@ -185,7 +185,12 @@ func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 		if in.Limit <= 0 {
 			in.Limit = 10
 		}
-		for _, p := range rank(discover(ctx, in, env, &r, ""), in) {
+		people, err := discover(ctx, in, env, &r, "")
+		if err != nil {
+			r.Fail(err)
+			return r
+		}
+		for _, p := range rank(people, in) {
 			r.Add(p)
 			if r.Count >= min(in.Limit, 25) {
 				break
@@ -203,7 +208,7 @@ type lookup struct {
 	report func() ([]c.Person, c.SearchReport, error)
 }
 
-func gather(r *c.EngineResult, tasks []lookup) []c.Person {
+func gather(r *c.EngineResult, tasks []lookup) ([]c.Person, error) {
 	samples := make([][]c.Person, len(tasks))
 	reports := make([]c.SearchReport, len(tasks))
 	errs := make([]error, len(tasks))
@@ -222,28 +227,38 @@ func gather(r *c.EngineResult, tasks []lookup) []c.Person {
 	}
 	wg.Wait()
 	var out []c.Person
+	var failed error
+	success := false
 	for i, task := range tasks {
-		rep := reports[i]
-		if len(rep.Sources) > 0 || len(rep.Warnings) > 0 {
-			rep.Record(r)
-			if errs[i] != nil && len(rep.Warnings) == 0 {
-				r.Warn(fmt.Sprintf("%s: %v", task.src, errs[i]), true)
-			}
-			out = append(out, samples[i]...)
-			continue
+		rep, err := reports[i], errs[i]
+		rep.Record(r)
+		rows := samples[i]
+		out = append(out, rows...)
+		status := c.SourceStatus{ID: task.src, Status: c.SourceOK, Items: len(rows)}
+		if err == nil || len(rows) > 0 {
+			success = true
 		}
-		n := len(samples[i])
-		status := c.SourceStatus{ID: task.src, Status: c.SourceOK, Items: n}
-		if n == 0 {
-			status.Status = c.SourceEmpty
-		}
-		if err := errs[i]; err != nil {
+		if err != nil {
 			status.Status = c.SourceFailed
 			status.Reason = err.Error()
-			r.Warn(fmt.Sprintf("%s: %v", task.src, err), true)
+			if code := c.ErrorFrom(err).ExitCode; code == c.ExitPolicy || code == c.ExitUpstreamRefused {
+				status.Status = c.SourceBlocked
+				failed = err
+			} else if failed == nil {
+				failed = err
+			}
+			if len(rep.Warnings) == 0 {
+				r.Warn(fmt.Sprintf("%s: %v", task.src, err), true)
+			}
+		} else if len(rows) == 0 {
+			status.Status = c.SourceEmpty
 		}
-		r.Source(status)
-		out = append(out, samples[i]...)
+		if len(rep.Sources) == 0 {
+			r.Source(status)
+		}
 	}
-	return out
+	if success {
+		return out, nil
+	}
+	return nil, failed
 }

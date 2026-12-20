@@ -231,7 +231,12 @@ func direct(ctx context.Context, in c.Input, env c.Env, kind, value string, r *c
 		}
 	}
 	var p c.Person
-	for _, v := range gather(r, tasks) {
+	people, err := gather(r, tasks)
+	if err != nil {
+		r.Fail(err)
+		return p
+	}
+	for _, v := range people {
 		// A push can contain other people's commits. Event-only addresses need
 		// an exact author name as well as the matching public push actor.
 		if kind == "github" && len(v.Profiles) == 0 && !equal(v.Name, p.Name) {
@@ -251,7 +256,7 @@ func enrich(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 	if deep(in) {
 		if kind != "site" {
 			if k, u := identify(p.Website); k == "site" {
-				pages := gather(r, []lookup{{src: "discovered", run: func() ([]c.Person, error) { return site(ctx, env.Net, "discovered", u, false) }}})
+				pages, _ := gather(r, []lookup{{src: "discovered", run: func() ([]c.Person, error) { return site(ctx, env.Net, "discovered", u, false) }}})
 				for _, v := range pages {
 					li.MergePerson(&p, v)
 				}
@@ -279,7 +284,8 @@ func enrich(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 		q := in
 		q.Args = map[string]any{"name": p.Name}
 		// Re-query independent directories by public name, not raw email.
-		for _, v := range discover(ctx, q, env, r, p.Profiles["github"]) {
+		people, _ := discover(ctx, q, env, r, p.Profiles["github"])
+		for _, v := range people {
 			if matches(p, v) {
 				li.MergePerson(&p, v)
 			}

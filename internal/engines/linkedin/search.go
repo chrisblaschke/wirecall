@@ -9,24 +9,8 @@ import (
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 )
 
-// IndexQuery respects --no-index and explicit source selections even when
-// an embedding application supplies a searcher unconditionally.
-func IndexQuery(ctx context.Context, in c.Input, env c.Env, q string, n int) ([]c.SearchHit, error) {
-	rep, err := IndexQueryReport(ctx, in, env, q, n)
-	return rep.Hits, err
-}
-
-// IndexQueryReport runs IndexQuery and returns per-engine SourceStatus and
-// warning details alongside hits.
-func IndexQueryReport(ctx context.Context, in c.Input, env c.Env, q string, n int) (c.SearchReport, error) {
-	engines, ok := indexSources(in, env)
-	if !ok {
-		return c.SearchReport{}, nil
-	}
-	return env.Search.SearchDetailed(ctx, c.SearchQuery{Query: q, Limit: n, Engines: engines})
-}
-
-func indexSources(in c.Input, env c.Env) ([]string, bool) {
+// IndexSources distinguishes default indexes from no selected indexes.
+func IndexSources(in c.Input, env c.Env) ([]string, bool) {
 	if in.NoIndex || env.Search == nil {
 		return nil, false
 	}
@@ -91,7 +75,7 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 	var searchRep c.SearchReport
 	var wikiErr, indexErr error
 	var wg sync.WaitGroup
-	engines, useIndex := indexSources(in, env)
+	engines, useIndex := IndexSources(in, env)
 	useWiki := kind != "posts" && in.UseSource(Wikidata)
 	if useIndex {
 		wg.Go(func() {
@@ -120,8 +104,8 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 	}
 	wg.Wait()
 	searchRep.Record(r)
-	if wikiErr != nil {
-		r.Warn(wikiErr.Error(), true)
+	if useWiki {
+		recordWiki(r, len(a.people)+len(a.companies), wikiErr)
 	}
 	if indexErr != nil && len(searchRep.Warnings) == 0 {
 		r.Warn(indexErr.Error(), true)
@@ -160,8 +144,27 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 	return a
 }
 
+func recordWiki(r *c.EngineResult, n int, err error) {
+	status := c.SourceStatus{ID: Wikidata.ID, Status: c.SourceOK, Items: n}
+	if err != nil {
+		status.Status = c.SourceFailed
+		if code := c.ErrorFrom(err).ExitCode; code == c.ExitUpstreamRefused || code == c.ExitPolicy {
+			status.Status = c.SourceBlocked
+		}
+		status.Reason = err.Error()
+		r.Warn(status.ID+": "+status.Reason, true)
+	} else if n == 0 {
+		status.Status = c.SourceEmpty
+	}
+	r.Source(status)
+}
+
 func search(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult) {
 	kind := cmp.Or(in.String("kind"), "people")
+	if _, ok := IndexSources(in, env); !ok && (kind == "posts" || !in.UseSource(Wikidata)) {
+		r.Fail(c.UsageError("no eligible LinkedIn search sources"))
+		return
+	}
 	a := references(ctx, in, env, kind, in.String("query"), "", r)
 	for _, p := range a.people[:min(len(a.people), in.Limit)] {
 		r.Add(p)
@@ -193,7 +196,7 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 			doc, err := fetch(ctx, env.Net, "directed", "https://"+domain+"/")
 			siteErr = err
 			if err == nil {
-				link, method = homepageSlug(doc)
+				link, method = homepageSlug(doc, "https://"+domain+"/")
 			}
 		})
 	}
@@ -207,10 +210,11 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 		})
 	}
 	wg.Wait()
-	for _, err := range []error{siteErr, wikiErr} {
-		if err != nil {
-			r.Warn(err.Error(), true)
-		}
+	if siteErr != nil {
+		r.Warn(siteErr.Error(), true)
+	}
+	if in.UseSource(Wikidata) {
+		recordWiki(r, len(orgs), wikiErr)
 	}
 	for _, org := range orgs {
 		matchedDomain := domain != "" && org.Domain == strings.TrimPrefix(domain, "www.")

@@ -26,6 +26,45 @@ func TestExamples(t *testing.T) {
 	}
 }
 
+func TestReferencedProfileAndCompany(t *testing.T) {
+	const graph = `<script type="application/ld+json">{"@graph":[
+	{"@type":"Person","name":"Writer","url":"https://www.linkedin.com/in/author"},
+	{"@type":["Thing","https://schema.org/Person"],"name":"Ada","sameAs":["http://linkedin.com/in/ada/"],"worksFor":{"@id":"#role"}},
+	{"@id":"#role","roleName":"Programmer","worksFor":{"@id":"#lab"}},
+	{"@type":"Organization","name":"Publisher"},
+	{"@type":"Corporation","@id":"#lab","name":"Lab","sameAs":"https://www.linkedin.com/company/lab","address":{"@id":"#place"},"logo":{"@id":"#logo"}},
+	{"@id":"#place","addressLocality":"London"},{"@id":"#logo","name":"Logo","url":"https://lab.example/logo"}
+	]}</script>`
+	f := nettest.New().AddHTML(origin+"/in/ada", graph).AddHTML(origin+"/company/lab", graph)
+	run := func(kind, target string) any {
+		r := (Engine{Kind: kind}).Run(t.Context(), c.Input{Args: map[string]any{"target": target}}, f.Env())
+		if !r.OK || r.Count != 1 {
+			t.Fatal(r)
+		}
+		return r.Items[0]
+	}
+	if p := run("profile", "ada").(c.Person); p.Name != "Ada" || p.Company != "Lab" || p.Title != "Programmer" {
+		t.Fatal(p)
+	}
+	if o := run("company", "lab").(c.Company); o.Name != "Lab" || o.Headquarters != "London" || o.LogoURL != "https://lab.example/logo" {
+		t.Fatal(o)
+	}
+}
+
+func TestSearchEligibilityAndWikiStatus(t *testing.T) {
+	f := nettest.New()
+	e := Engine{Kind: "search"}
+	in := c.Input{Args: map[string]any{"query": "Ada", "kind": "posts"}, Sources: []string{"wikidata"}}
+	if r := e.Run(t.Context(), in, f.Env()); r.ExitCode() != c.ExitUsage || len(f.Calls()) != 0 {
+		t.Fatal(r)
+	}
+	in.Args["kind"] = "people"
+	f.OnFetch = wikiFixture
+	if r := e.Run(t.Context(), in, f.Env()); !r.OK || r.Partial || len(r.Sources) != 1 || r.Sources[0].ID != "wikidata" || r.Sources[0].Status != c.SourceOK {
+		t.Fatal(r)
+	}
+}
+
 func TestProfile(t *testing.T) {
 	u := origin + "/in/ada"
 	for _, input := range []string{"ada", "in/ada", u + "/"} {

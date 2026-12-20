@@ -2,6 +2,7 @@ package htmlx
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"html"
 	"io"
@@ -82,15 +83,34 @@ func ParseFeed(data []byte, baseURL string, maxItems int) (Feed, bool) {
 		}
 	}
 
-	local := strings.ToLower(root.Name.Local)
-	switch local {
-	case "rss":
-		return parseRSS2(dec, root, base, maxItems)
+	var f Feed
+	var ok bool
+	switch format := strings.ToLower(root.Name.Local); format {
+	case "rss", "rdf":
+		f, ok = parseRSS(dec, root, base, maxItems, format)
 	case "feed":
-		return parseAtom(dec, root, base, maxItems)
-	case "rdf":
-		return parseRDF(dec, root, base, maxItems)
-	default:
+		f, ok = parseAtom(dec, root, base, maxItems)
+	}
+	if !ok || (f.Title == "" && f.Description == "" && len(f.Items) == 0) {
+		return Feed{}, false
+	}
+	// DecodeElement stops at the closing tag. Reject a second root or garbage.
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return f, true
+		}
+		if err != nil {
+			return Feed{}, false
+		}
+		switch t := tok.(type) {
+		case xml.Comment, xml.ProcInst:
+			continue
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) == 0 {
+				continue
+			}
+		}
 		return Feed{}, false
 	}
 }
@@ -103,22 +123,31 @@ func feedCharsetReader(charset string, input io.Reader) (io.Reader, error) {
 	return strings.NewReader(decode(raw, charset)), nil
 }
 
-type rss2Doc struct {
-	Channel rss2Channel `xml:"channel"`
+// Count raw entries (even empty ones) without materializing the tail.
+type entries[T any] struct {
+	limit int
+	items []T
 }
 
-type rss2Channel struct {
-	Title         string     `xml:"title"`
-	Description   string     `xml:"description"`
-	Link          string     `xml:"link"`
-	PubDate       string     `xml:"pubDate"`
-	LastBuildDate string     `xml:"lastBuildDate"`
-	Items         []rss2Item `xml:"item"`
+func (e *entries[T]) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if len(e.items) >= e.limit {
+		return d.Skip()
+	}
+	var item T
+	if err := d.DecodeElement(&item, &start); err != nil {
+		return err
+	}
+	e.items = append(e.items, item)
+	return nil
 }
 
-type rss2Item struct {
-	Title       string `xml:"title"`
-	Link        string `xml:"link"`
+type rssItem struct {
+	Title string `xml:"title"`
+	Link  string `xml:"link"`
+	GUID  struct {
+		Permalink *string `xml:"isPermaLink,attr"`
+		Value     string  `xml:",chardata"`
+	} `xml:"guid"`
 	Description string `xml:"description"`
 	Encoded     string `xml:"encoded"`
 	PubDate     string `xml:"pubDate"`
@@ -127,50 +156,85 @@ type rss2Item struct {
 	Creator     string `xml:"creator"`
 }
 
-func parseRSS2(dec *xml.Decoder, start xml.StartElement, base *url.URL, maxItems int) (Feed, bool) {
-	var doc rss2Doc
+func parseRSS(dec *xml.Decoder, start xml.StartElement, base *url.URL, limit int, format string) (Feed, bool) {
+	var doc struct {
+		Channel struct {
+			Title         string           `xml:"title"`
+			Description   string           `xml:"description"`
+			Link          string           `xml:"link"`
+			PubDate       string           `xml:"pubDate"`
+			LastBuildDate string           `xml:"lastBuildDate"`
+			Date          string           `xml:"date"`
+			Items         entries[rssItem] `xml:"item"`
+		} `xml:"channel"`
+		Items entries[rssItem] `xml:"item"`
+	}
+	ch := &doc.Channel
+	items := &ch.Items
+	if format == "rdf" {
+		items = &doc.Items
+	}
+	items.limit = limit
 	if err := dec.DecodeElement(&doc, &start); err != nil {
 		return Feed{}, false
 	}
-	ch := doc.Channel
+	date := cmp.Or(ch.PubDate, ch.LastBuildDate)
+	if format == "rdf" {
+		date = ch.Date
+	}
 	f := Feed{
-		Format:      "rss",
+		Format:      format,
 		Title:       cleanFeedText(ch.Title),
 		Description: cleanFeedHTML(ch.Description),
-		Link:        resolve(base, ch.Link),
-		Published:   cleanFeedText(firstNonEmpty(ch.PubDate, ch.LastBuildDate)),
+		Link:        feedLink(base, ch.Link),
+		Published:   cleanFeedText(date),
+		Items:       make([]FeedItem, 0, len(items.items)),
 	}
-	limit := min(len(ch.Items), maxItems)
-	f.Items = make([]FeedItem, 0, limit)
-	for _, it := range ch.Items[:limit] {
-		item := FeedItem{
+	for _, it := range items.items {
+		if format == "rdf" {
+			it.PubDate, it.DCDate = it.DCDate, it.PubDate
+			it.Author, it.Creator = it.Creator, it.Author
+		}
+		link := feedLink(base, it.Link)
+		if strings.TrimSpace(it.Link) == "" && (it.GUID.Permalink == nil || strings.EqualFold(*it.GUID.Permalink, "true")) {
+			link = feedLink(nil, it.GUID.Value)
+		}
+		f.add(FeedItem{
 			Title:     cleanFeedText(it.Title),
-			Link:      resolve(base, it.Link),
-			Published: cleanFeedText(firstNonEmpty(it.PubDate, it.DCDate)),
-			Author:    cleanFeedText(firstNonEmpty(it.Author, it.Creator)),
-			Summary:   cleanFeedHTML(firstNonEmpty(it.Description, it.Encoded)),
-		}
-		if item.Title == "" && item.Link == "" && item.Summary == "" {
-			continue
-		}
-		f.Items = append(f.Items, item)
-	}
-	if f.Title == "" && f.Description == "" && len(f.Items) == 0 {
-		return Feed{}, false
+			Link:      link,
+			Published: cleanFeedText(cmp.Or(it.PubDate, it.DCDate)),
+			Author:    cleanFeedText(cmp.Or(it.Author, it.Creator)),
+			Summary:   cleanFeedHTML(cmp.Or(it.Description, it.Encoded)),
+		})
 	}
 	return f, true
 }
 
+func (f *Feed) add(item FeedItem) {
+	if item.Title != "" || item.Link != "" || item.Summary != "" {
+		f.Items = append(f.Items, item)
+	}
+}
+
+func feedLink(base *url.URL, href string) string {
+	if u := resolveURL(base, href); u != nil && u.Hostname() != "" && u.User == nil && (u.Scheme == "https" || u.Scheme == "http") {
+		return u.String()
+	}
+	return ""
+}
+
 type atomDoc struct {
-	Title     atomText    `xml:"title"`
-	Subtitle  atomText    `xml:"subtitle"`
-	Links     []atomLink  `xml:"link"`
-	Updated   string      `xml:"updated"`
-	Published string      `xml:"published"`
-	Entries   []atomEntry `xml:"entry"`
+	Base      string             `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
+	Title     atomText           `xml:"title"`
+	Subtitle  atomText           `xml:"subtitle"`
+	Links     []atomLink         `xml:"link"`
+	Updated   string             `xml:"updated"`
+	Published string             `xml:"published"`
+	Entries   entries[atomEntry] `xml:"entry"`
 }
 
 type atomEntry struct {
+	Base      string     `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
 	Title     atomText   `xml:"title"`
 	Links     []atomLink `xml:"link"`
 	Published string     `xml:"published"`
@@ -183,6 +247,7 @@ type atomEntry struct {
 }
 
 type atomLink struct {
+	Base string `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
 	Href string `xml:"href,attr"`
 	Rel  string `xml:"rel,attr"`
 }
@@ -200,108 +265,59 @@ func (t atomText) cleaned() string {
 	case "html":
 		return cleanFeedHTML(t.Text)
 	default:
-		return cleanFeedHTML(firstNonEmpty(t.Text, t.Inner))
+		return cleanFeedHTML(cmp.Or(t.Text, t.Inner))
 	}
 }
 
+func atomBase(parent *url.URL, raw string) *url.URL {
+	if raw == "" {
+		return parent
+	}
+	return resolveURL(parent, raw)
+}
+
 func pickAtomLink(base *url.URL, links []atomLink) string {
-	var fallback string
+	var fallback, self string
 	for _, l := range links {
-		href := resolve(base, l.Href)
+		href := feedLink(atomBase(base, l.Base), l.Href)
 		if href == "" {
 			continue
 		}
-		rel := strings.ToLower(strings.TrimSpace(l.Rel))
-		if rel == "" || rel == "alternate" {
+		switch strings.ToLower(strings.TrimSpace(l.Rel)) {
+		case "", "alternate":
 			return href
-		}
-		if fallback == "" && rel != "self" {
-			fallback = href
-		}
-	}
-	if fallback != "" {
-		return fallback
-	}
-	for _, l := range links {
-		if href := resolve(base, l.Href); href != "" {
-			return href
+		case "self":
+			self = cmp.Or(self, href)
+		default:
+			fallback = cmp.Or(fallback, href)
 		}
 	}
-	return ""
+	return cmp.Or(fallback, self)
 }
 
 func parseAtom(dec *xml.Decoder, start xml.StartElement, base *url.URL, maxItems int) (Feed, bool) {
 	var doc atomDoc
+	doc.Entries.limit = maxItems
 	if err := dec.DecodeElement(&doc, &start); err != nil {
 		return Feed{}, false
 	}
+	base = atomBase(base, doc.Base)
 	f := Feed{
 		Format:      "atom",
 		Title:       cleanFeedText(doc.Title.cleaned()),
 		Description: doc.Subtitle.cleaned(),
 		Link:        pickAtomLink(base, doc.Links),
-		Published:   cleanFeedText(firstNonEmpty(doc.Updated, doc.Published)),
+		Published:   cleanFeedText(cmp.Or(doc.Updated, doc.Published)),
+		Items:       make([]FeedItem, 0, len(doc.Entries.items)),
 	}
-	limit := min(len(doc.Entries), maxItems)
-	f.Items = make([]FeedItem, 0, limit)
-	for _, en := range doc.Entries[:limit] {
-		item := FeedItem{
+	for _, en := range doc.Entries.items {
+		f.add(FeedItem{
 			Title:     cleanFeedText(en.Title.cleaned()),
-			Link:      pickAtomLink(base, en.Links),
-			Published: cleanFeedText(firstNonEmpty(en.Published, en.Updated)),
+			Link:      pickAtomLink(atomBase(base, en.Base), en.Links),
+			Published: cleanFeedText(cmp.Or(en.Published, en.Updated)),
 			Author:    cleanFeedText(en.Author.Name),
-			Summary:   firstNonEmpty(en.Summary.cleaned(), en.Content.cleaned()),
-		}
-		if item.Title == "" && item.Link == "" && item.Summary == "" {
-			continue
-		}
-		f.Items = append(f.Items, item)
-	}
-	if f.Title == "" && f.Description == "" && len(f.Items) == 0 {
-		return Feed{}, false
-	}
-	return f, true
-}
-
-type rdfDoc struct {
-	Channel struct {
-		Title       string `xml:"title"`
-		Description string `xml:"description"`
-		Link        string `xml:"link"`
-		Date        string `xml:"date"`
-	} `xml:"channel"`
-	Items []rss2Item `xml:"item"`
-}
-
-func parseRDF(dec *xml.Decoder, start xml.StartElement, base *url.URL, maxItems int) (Feed, bool) {
-	var doc rdfDoc
-	if err := dec.DecodeElement(&doc, &start); err != nil {
-		return Feed{}, false
-	}
-	f := Feed{
-		Format:      "rdf",
-		Title:       cleanFeedText(doc.Channel.Title),
-		Description: cleanFeedHTML(doc.Channel.Description),
-		Link:        resolve(base, doc.Channel.Link),
-		Published:   cleanFeedText(doc.Channel.Date),
-	}
-	limit := min(len(doc.Items), maxItems)
-	f.Items = make([]FeedItem, 0, limit)
-	for _, it := range doc.Items[:limit] {
-		item := FeedItem{
-			Title:     cleanFeedText(it.Title),
-			Link:      resolve(base, it.Link),
-			Published: cleanFeedText(firstNonEmpty(it.DCDate, it.PubDate)),
-			Author:    cleanFeedText(firstNonEmpty(it.Creator, it.Author)),
-			Summary:   cleanFeedHTML(firstNonEmpty(it.Description, it.Encoded)),
-		}
-		if item.Title == "" && item.Link == "" && item.Summary == "" {
-			continue
-		}
-		f.Items = append(f.Items, item)
-	}
-	if f.Title == "" && f.Description == "" && len(f.Items) == 0 {
-		return Feed{}, false
+			Summary:   cmp.Or(en.Summary.cleaned(), en.Content.cleaned()),
+		})
 	}
 	return f, true
 }
@@ -324,10 +340,17 @@ func cleanFeedHTML(s string) string {
 }
 
 // Markdown renders the feed as a structured Markdown summary.
-func (f Feed) Markdown() string {
+func (f Feed) Markdown() string { return f.render(true) }
+
+// Text renders the feed as structured plain text.
+func (f Feed) Text() string { return f.render(false) }
+
+func (f Feed) render(markdown bool) string {
 	var b strings.Builder
 	if f.Title != "" {
-		b.WriteString("# ")
+		if markdown {
+			b.WriteString("# ")
+		}
 		b.WriteString(f.Title)
 		b.WriteString("\n\n")
 	}
@@ -336,9 +359,9 @@ func (f Feed) Markdown() string {
 		b.WriteString("\n\n")
 	}
 	for _, it := range f.Items {
-		title := firstNonEmpty(it.Title, it.Link, "Untitled")
+		title := cmp.Or(it.Title, it.Link, "Untitled")
 		b.WriteString("- ")
-		if it.Link != "" && safeURL(it.Link) {
+		if markdown && it.Link != "" && safeURL(it.Link) {
 			b.WriteByte('[')
 			b.WriteString(strings.ReplaceAll(title, "]", "\\]"))
 			b.WriteString("](")
@@ -352,37 +375,7 @@ func (f Feed) Markdown() string {
 			b.WriteString(it.Published)
 			b.WriteByte(')')
 		}
-		b.WriteByte('\n')
-		if it.Summary != "" {
-			b.WriteString("  ")
-			b.WriteString(it.Summary)
-			b.WriteByte('\n')
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// Text renders the feed as structured plain text.
-func (f Feed) Text() string {
-	var b strings.Builder
-	if f.Title != "" {
-		b.WriteString(f.Title)
-		b.WriteString("\n\n")
-	}
-	if f.Description != "" {
-		b.WriteString(f.Description)
-		b.WriteString("\n\n")
-	}
-	for _, it := range f.Items {
-		title := firstNonEmpty(it.Title, it.Link, "Untitled")
-		b.WriteString("- ")
-		b.WriteString(title)
-		if it.Published != "" {
-			b.WriteString(" (")
-			b.WriteString(it.Published)
-			b.WriteByte(')')
-		}
-		if it.Link != "" && it.Link != title {
+		if !markdown && it.Link != "" && it.Link != title {
 			b.WriteString(" - ")
 			b.WriteString(it.Link)
 		}
@@ -413,7 +406,7 @@ func (f Feed) HTML() string {
 		b.WriteString("<ul>")
 		for _, it := range f.Items {
 			b.WriteString("<li>")
-			title := firstNonEmpty(it.Title, it.Link, "Untitled")
+			title := cmp.Or(it.Title, it.Link, "Untitled")
 			if it.Link != "" && safeURL(it.Link) {
 				b.WriteString(`<a href="`)
 				b.WriteString(html.EscapeString(it.Link))

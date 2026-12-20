@@ -148,6 +148,22 @@ func TestConcurrentAndNoPublicFallback(t *testing.T) {
 	}
 }
 
+func TestDegradedLocal(t *testing.T) {
+	f := nettest.New()
+	f.OnFetch = func(context.Context, contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
+		return &contracts.HTTPResponse{Status: 200, Body: []byte(`{"queries":[{"outcome":"degraded","results":[{"title":"Lab","url":"https://lab.example/"}]}]}`)}, nil
+	}
+	s := &Searcher{Net: f, BaseURL: "http://localhost:8888", Kind: "ax0s"}
+	rep, err := s.SearchDetailed(t.Context(), contracts.SearchQuery{Query: "Lab"})
+	if err != nil || len(rep.Hits) != 1 || len(rep.Warnings) != 1 || rep.Sources[0].Status != contracts.SourceOK {
+		t.Fatal(rep, err)
+	}
+	r := (Engine{}).Run(t.Context(), contracts.Input{Args: map[string]any{"query": "Lab"}}, contracts.Env{Search: s})
+	if !r.OK || !r.Partial || r.Count != 1 || len(r.Warnings) != 1 || r.Sources[0].Reason == "" {
+		t.Fatal(r)
+	}
+}
+
 func TestBackend(t *testing.T) {
 	for _, kind := range []string{"searxng", "ax0s"} {
 		f := nettest.New()

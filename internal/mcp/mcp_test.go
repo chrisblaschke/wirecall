@@ -150,6 +150,32 @@ func TestFocusedRoutes(t *testing.T) {
 	}
 }
 
+func TestSourceValidationBeforeSession(t *testing.T) {
+	a := app.New()
+	opened := 0
+	a.Sessions = func(app.SessionOptions) (app.Session, error) { opened++; return nil, contracts.PolicyError("offline") }
+	s, err := New(a, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, params string }{
+		{"people_find", `{"query":"Ada","sources":[]}`},
+		{"people_find", `{"query":"Ada","sources":["github","typo"]}`},
+		{"web_search", `{"query":"Ada","sources":["local"]}`},
+		{"web_search", `{"query":"Ada","engines":["INDEX.LOCAL"]}`},
+	} {
+		tool, ok := s.toolByName(tc.name)
+		if !ok || !s.callTool(t.Context(), tool, json.RawMessage(tc.params)).IsError || opened != 0 {
+			t.Fatal(tc, opened)
+		}
+	}
+	web, _ := s.toolByName("web_search")
+	s.callTool(t.Context(), web, json.RawMessage(`{"query":"Ada","sources":["bing","index.ddg"]}`))
+	if opened != 1 {
+		t.Fatal("public shorthand rejected")
+	}
+}
+
 func TestPolicy(t *testing.T) {
 	e := fixture()
 	e.spec.MaxRequests = 200

@@ -81,7 +81,8 @@ func cleanHTML(s string) string {
 	return doc.Text()
 }
 
-func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, error) {
+func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, string, error) {
+	var warning string
 	var hits []contracts.SearchHit
 	add := func(h contracts.SearchHit) {
 		h.URL = textx.Unwrap(h.URL)
@@ -104,7 +105,7 @@ func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, err
 			} `xml:"channel>item"`
 		}
 		if xml.Unmarshal(r.Body, &feed) != nil {
-			return nil, fmt.Errorf("invalid RSS feed")
+			return nil, "", fmt.Errorf("invalid RSS feed")
 		}
 		for _, row := range feed.Items {
 			add(contracts.SearchHit{Title: cleanHTML(row.Title), URL: strings.TrimSpace(row.Link), Snippet: cleanHTML(row.Description), Published: row.Date})
@@ -128,7 +129,7 @@ func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, err
 			add(contracts.SearchHit{Title: a.Text(), URL: href, Snippet: snippet})
 		}
 		if len(hits) == 0 && doc.First(".no-results,.no-results__message,.results--no-result") == nil && !strings.Contains(strings.ToLower(doc.Text()), "no results") {
-			return nil, fmt.Errorf("unrecognized search response")
+			return nil, "", fmt.Errorf("unrecognized search response")
 		}
 	case "wikipedia":
 		var data struct {
@@ -137,7 +138,7 @@ func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, err
 			}
 		}
 		if json.Unmarshal(r.Body, &data) != nil || data.Query.Search == nil {
-			return nil, fmt.Errorf("invalid Wikipedia API response")
+			return nil, "", fmt.Errorf("invalid Wikipedia API response")
 		}
 		for _, row := range data.Query.Search {
 			add(contracts.SearchHit{Title: row.Title, URL: wiki + "/wiki/" + url.PathEscape(strings.ReplaceAll(row.Title, " ", "_")), Snippet: cleanHTML(row.Snippet)})
@@ -157,18 +158,21 @@ func parse(engine string, r *contracts.HTTPResponse) ([]contracts.SearchHit, err
 			Queries []batch
 		}
 		if json.Unmarshal(r.Body, &data) != nil {
-			return nil, fmt.Errorf("invalid local search response")
+			return nil, "", fmt.Errorf("invalid local search response")
 		}
 		rows := data.batch
 		if len(data.Queries) > 0 {
 			rows = data.Queries[0]
 		}
 		if rows.Outcome == "failed" || rows.Results == nil {
-			return nil, fmt.Errorf("local search failed or returned no results array")
+			return nil, "", fmt.Errorf("local search failed or returned no results array")
+		}
+		if rows.Outcome == "degraded" || data.Outcome == "degraded" {
+			warning = "search degraded"
 		}
 		for _, row := range rows.Results {
 			add(contracts.SearchHit{Title: cleanHTML(row.Title), URL: row.URL, Snippet: cleanHTML(cmp.Or(row.Snippet, row.Content)), Published: cmp.Or(row.Published, row.PublishedDate), Engines: row.Engines})
 		}
 	}
-	return hits, nil
+	return hits, warning, nil
 }

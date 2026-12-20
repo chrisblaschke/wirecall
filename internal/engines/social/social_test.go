@@ -47,10 +47,10 @@ func TestYouTube(t *testing.T) {
 	}
 }
 func TestNews(t *testing.T) {
-	f := nettest.New().AddHTML(gnews+"/rss/search?ceid=US%3Aen&gl=US&hl=en-US&q=sqlite+when%3A24h", `<rss><channel><item><title>SQLite news - Journal</title><source>Journal</source><link>https://example.org/a</link></item></channel></rss>`).
-		AddJSON(gdelt+"/api/v2/doc/doc?format=json&maxrecords=20&mode=artlist&query=sqlite&timespan=24h", `{"articles":[{"title":"SQLite news","url":"https://example.org/b"},{"title":"Another article","url":"https://example.org/c","domain":"example.org"}]}`)
+	f := nettest.New().AddHTML(gnews+"/rss/search?ceid=US%3Aen&gl=US&hl=en-US&q=sqlite+when%3A24h", `<rss><channel><item><title>SQLite news - Journal</title><source>Journal</source><link>https://example.org/a</link></item><item><link>https://example.org/d</link></item></channel></rss>`).
+		AddJSON(gdelt+"/api/v2/doc/doc?format=json&maxrecords=20&mode=artlist&query=sqlite&timespan=24h", `{"articles":[{"title":"SQLite news","url":"https://example.org/b"},{"title":"Duplicate URL","url":"https://example.org/a#news"},{"title":"Another article","url":"https://example.org/c","domain":"example.org"}]}`)
 	r := run(t, f, "news", map[string]any{"query": "sqlite"})
-	if !r.OK || r.Partial || r.Count != 2 || r.Items[0].(c.SocialPost).Channel != "Journal" {
+	if !r.OK || r.Partial || r.Count != 3 || r.Items[0].(c.SocialPost).Channel != "Journal" || r.Items[1].(c.SocialPost).URL != "https://example.org/c" || r.Items[2].(c.SocialPost).URL != "https://example.org/d" {
 		t.Fatalf("%+v %v", r, f.URLs())
 	}
 }

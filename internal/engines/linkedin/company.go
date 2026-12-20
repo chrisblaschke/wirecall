@@ -9,13 +9,16 @@ import (
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
 )
 
-func homepageSlug(doc *htmlx.Node) (string, string) {
-	for _, v := range htmlx.ExtractJSONLD(doc) {
-		for _, link := range values(v["sameAs"]) {
-			if linkedURL(link) != nil {
-				if u := canonical(link, "company"); u != "" {
-					return u, c.MethodJSONLD
-				}
+func organization(g htmlx.LDGraph, target, heading string) object {
+	return g.Select(target, heading, "Organization", "Corporation", "LocalBusiness", "EducationalOrganization")
+}
+
+func homepageSlug(doc *htmlx.Node, target string) (string, string) {
+	v := organization(htmlx.Entities(doc), target, doc.First("h1").Text())
+	for _, link := range values(v["sameAs"]) {
+		if linkedURL(link) != nil {
+			if u := canonical(link, "company"); u != "" {
+				return u, c.MethodJSONLD
 			}
 		}
 	}
@@ -31,17 +34,20 @@ func homepageSlug(doc *htmlx.Node) (string, string) {
 }
 
 func parseCompany(doc *htmlx.Node, u string) c.Company {
-	v := structured(doc, "Organization")
+	g := htmlx.Entities(doc)
 	meta := htmlx.ExtractMeta(doc, u)
+	name, _, _ := splitTitle(cmp.Or(meta.OpenGraph["title"], meta.Title))
+	heading := cmp.Or(doc.First("h1").Text(), name)
+	v := organization(g, u, heading)
 	org := c.Company{
 		Name:         value(v["name"]),
 		Description:  value(v["description"]),
 		Industry:     value(v["industry"]),
 		Founded:      value(v["foundingDate"]),
-		Headquarters: address(v["address"]),
-		LogoURL:      value(v["logo"]),
+		Headquarters: address(g.ResolveRef(v["address"])),
+		LogoURL:      imageURL(g, v["logo"]),
 		Specialties:  strings.Join(values(v["knowsAbout"]), ", "),
-		Size:         value(v["numberOfEmployees"]),
+		Size:         value(g.ResolveRef(v["numberOfEmployees"])),
 		Confidence:   .9,
 	}
 	for _, link := range append([]string{value(v["url"]), value(v["@id"])}, values(v["sameAs"])...) {
@@ -79,14 +85,13 @@ func parseCompany(doc *htmlx.Node, u string) c.Company {
 			}
 		}
 	}
-	name, _, _ := splitTitle(cmp.Or(meta.OpenGraph["title"], meta.Title))
 	if org.Name == "" {
 		org.Confidence = .75
 	}
 	// Only attribute missing fields to HTML, not JSON-LD values.
 	html := c.Company{}
 	if org.Name == "" {
-		html.Name = cmp.Or(doc.First("h1").Text(), name)
+		html.Name = heading
 		org.Name = html.Name
 	}
 	if org.Description == "" {

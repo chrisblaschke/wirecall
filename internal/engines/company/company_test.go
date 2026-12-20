@@ -222,6 +222,22 @@ func TestTechHeadersPathsDOMAndPreconnect(t *testing.T) {
 	}
 }
 
+func TestEnrichGraphAndRepositoryFallback(t *testing.T) {
+	f := nettest.New().AddHTML("https://example.com/", `<script type="application/ld+json">{"@graph":[
+		{"@type":"Organization","name":"Publisher","description":"Wrong","sameAs":"https://github.com/publisher"},
+		{"@type":["Thing","Corporation"],"name":"Lab","url":"https://www.example.com","logo":{"@id":"#img"},"address":{"@id":"#hq"},"sameAs":["https://github.com/lab/repo","https://www.linkedin.com/company/lab"]},
+		{"@id":"#hq","addressLocality":"Paris"},{"@id":"#img","url":"/logo"}
+	]}</script>`).AddHTML("https://example.com/about", `<a href="https://github.com/lab">Code</a>`).AddJSON(github+"/orgs/lab", `{"followers":37}`)
+	r := (Engine{Kind: "enrich"}).Run(t.Context(), c.Input{Args: map[string]any{"company": "example.com", "include": []string{"overview", "social"}}, Sources: []string{"github"}}, f.Env())
+	if !r.OK || r.Partial || r.Count != 1 || len(f.Requests()) != 3 {
+		t.Fatal(r, f.URLs())
+	}
+	got := r.Items[0].(c.Company)
+	if got.Name != "Lab" || got.Description != "" || got.Headquarters != "Paris" || got.LogoURL != "https://example.com/logo" || got.LinkedInURL != "https://www.linkedin.com/company/lab" || got.Followers != 37 {
+		t.Fatal(got)
+	}
+}
+
 func TestEnrichSelective(t *testing.T) {
 	f := nettest.New().AddHTML("https://example.com/", `<script type="application/ld+json">{"@type":"Organization","name":"Example","logo":"/logo.png","sameAs":["https://www.linkedin.com/company/example","https://github.com/example"]}</script>`).
 		AddHTML("https://example.com/about", `<script type="application/ld+json">{"@type":"Person","name":"Alex Example","jobTitle":"Designer"}</script>`).

@@ -94,8 +94,8 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 		hits, rows, err = live.search(ctx, q)
 		for _, row := range rows {
 			res.Source(row.status)
-			if row.err != nil {
-				res.Warn(row.status.ID+": "+row.err.Error(), true)
+			if row.status.Reason != "" {
+				res.Warn(row.status.ID+": "+row.status.Reason, true)
 			}
 		}
 	} else {

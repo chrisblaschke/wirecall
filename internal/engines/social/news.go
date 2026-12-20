@@ -25,8 +25,6 @@ func newsPosts(ctx context.Context, env c.Env, in c.Input, targets []c.PlannedAc
 		wg.Go(func() { results[i].posts, results[i].err = readNews(ctx, env, in, t.Source) })
 	}
 	wg.Wait()
-	var merged []c.SocialPost
-	urls, titles := map[string]bool{}, map[string]bool{}
 	var failed error
 	successes := 0
 	for i, b := range results {
@@ -43,19 +41,32 @@ func newsPosts(ctx context.Context, env c.Env, in c.Input, targets []c.PlannedAc
 			}
 		}
 		r.Source(status)
-		for _, post := range b.posts {
-			title := strings.ToLower(strings.Join(strings.Fields(post.Title), " "))
-			u := strings.SplitN(post.URL, "#", 2)[0]
-			if u == "" || urls[u] || title != "" && titles[title] {
-				continue
-			}
-			urls[u] = true
-			titles[title] = true
-			merged = append(merged, post)
-		}
 	}
 	if successes == 0 {
 		return nil, failed
+	}
+	var merged []c.SocialPost
+	urls, titles := map[string]bool{}, map[string]bool{}
+	for len(merged) < in.Limit {
+		before := len(merged)
+		for i := range results {
+			b := &results[i]
+			for len(b.posts) > 0 {
+				post := b.posts[0]
+				b.posts = b.posts[1:]
+				title := strings.ToLower(strings.Join(strings.Fields(post.Title), " "))
+				u, _, _ := strings.Cut(post.URL, "#")
+				if u == "" || urls[u] || title != "" && titles[title] {
+					continue
+				}
+				urls[u], titles[title] = true, true
+				merged = append(merged, post)
+				break
+			}
+		}
+		if len(merged) == before {
+			break
+		}
 	}
 	return merged, nil
 }

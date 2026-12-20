@@ -34,11 +34,21 @@ func TestAudit(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestResolvePartialFamilies(t *testing.T) {
+	f := nettest.New().AddDNS("A", "a.example", c.DNSAnswer{Records: []string{"192.0.2.1"}}).AddDNSError("AAAA", "a.example", c.PolicyError("unavailable")).AddDNSError("A", "b.example", c.PolicyError("unavailable"))
+	rows := []c.SubdomainRecord{{Name: "a.example"}, {Name: "b.example"}, {Name: "c.example"}}
+	r := c.NewResult("seo subdomains")
+	resolveSubdomains(t.Context(), f, rows, &r)
+	if !r.Partial || len(r.Warnings) != 2 || !strings.Contains(r.Warnings[0], "a.example AAAA") || !strings.Contains(r.Warnings[1], "b.example A") || rows[0].Resolves == nil || !*rows[0].Resolves || rows[1].Resolves != nil || rows[2].Resolves == nil || *rows[2].Resolves {
+		t.Fatal(r, rows)
+	}
+}
+
 func TestDNS(t *testing.T) {
 	const d = "example.org"
 	f := nettest.New().AddDNS("MX", d, c.DNSAnswer{MX: []c.MXRecord{{Host: "smtp.google.com."}}}).
-		AddDNS("TXT", d, c.DNSAnswer{Records: []string{"v=spf1 -all"}}).
-		AddDNS("TXT", "_dmarc."+d, c.DNSAnswer{Records: []string{"v=DMARC1; p=reject"}}).
+		AddDNS("TXT", d, c.DNSAnswer{Records: []string{"V=SpF1\t-all", "v=spf10 +all"}}).
+		AddDNS("TXT", "_dmarc."+d, c.DNSAnswer{Records: []string{"v=DMARC1; p=reject", "v=DMARC10; p=none"}}).
 		AddDNS("TXT", "mail._domainkey."+d, c.DNSAnswer{Records: []string{"v=DKIM1; p=abc"}}).
 		AddDNS("SOA", d, c.DNSAnswer{Records: []string{"example.org SOA"}}).
 		AddDNS("CAA", d, c.DNSAnswer{Records: []string{`0 issue "ca.example"`}}).
@@ -49,7 +59,7 @@ func TestDNS(t *testing.T) {
 		t.Fatal(r)
 	}
 	report := r.Items[0].(c.DNSReport)
-	if report.MailProvider != "Google Workspace" || report.DKIM["mail"] == "" || report.DMARC == "" || report.SPF == "" || !strings.Contains(strings.Join(report.NotChecked, ","), "not checked (use --doh)") {
+	if report.MailProvider != "Google Workspace" || report.DKIM["mail"] == "" || report.DMARC != "v=DMARC1; p=reject" || report.SPF != "V=SpF1\t-all" || !strings.Contains(strings.Join(report.NotChecked, ","), "not checked (use --doh)") {
 		t.Fatal(report)
 	}
 	f.Reset()

@@ -93,7 +93,7 @@ func researchers(ctx context.Context, net c.Net, src, q string) ([]c.Person, err
 	return out, nil
 }
 
-func discover(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult, knownGitHub string) []c.Person {
+func discover(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult, knownGitHub string) ([]c.Person, error) {
 	n := name(in)
 	q := n
 	for _, k := range []string{"company", "domain", "title", "location"} {
@@ -113,9 +113,9 @@ func discover(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult, kno
 			tasks = append(tasks, lookup{src: src.ID, run: func() ([]c.Person, error) { return researchers(ctx, env.Net, src.ID, n) }})
 		}
 	}
-	if !in.NoIndex && env.Search != nil {
+	if engines, ok := li.IndexSources(in, env); ok {
 		tasks = append(tasks, lookup{src: "index", report: func() ([]c.Person, c.SearchReport, error) {
-			rep, err := li.IndexQueryReport(ctx, in, env, "site:linkedin.com/in "+q, 20)
+			rep, err := env.Search.SearchDetailed(ctx, c.SearchQuery{Query: "site:linkedin.com/in " + q, Limit: 20, Engines: engines})
 			var out []c.Person
 			for _, h := range rep.Hits {
 				if p := li.PersonFromHit(h); p.LinkedInURL != "" {
@@ -132,6 +132,9 @@ func discover(ctx context.Context, in c.Input, env c.Env, r *c.EngineResult, kno
 			}})
 		}
 	}
+	if len(tasks) == 0 {
+		return nil, c.UsageError("no eligible people search sources")
+	}
 	return gather(r, tasks)
 }
 
@@ -146,9 +149,15 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 	u = cmp.Or(res.FinalURL, u)
 	doc := htmlx.Parse(res.Body, "")
 	var out []c.Person
-	for _, v := range htmlx.ExtractJSONLD(doc) {
-		if v["@type"] == "Person" {
-			p := li.PersonFromLD(v, src, u)
+	graph := htmlx.Entities(doc)
+	nodes := graph.Nodes
+	heading := doc.First("h1,.p-name").Text()
+	if !team {
+		nodes = []map[string]any{graph.Select(u, heading, "Person")}
+	}
+	for _, v := range nodes {
+		if htmlx.HasType(v, "Person") {
+			p := li.PersonFromLD(graph, v, src, u)
 			for _, raw := range p.SameAs {
 				link(&p, raw)
 			}
@@ -158,7 +167,10 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 	}
 	if team {
 		for _, node := range doc.Find(".team-member,.person,.member,[itemtype*=Person],article") {
-			p := c.Person{Name: node.First("[itemprop=name],.name,h2,h3,h4").Text(), Title: node.First("[itemprop=jobTitle],.title,.role,p").Text()}
+			p := c.Person{
+				Name:  cmp.Or(node.First("[itemprop=name],.name,.p-name").Text(), node.First("h2,h3,h4").Text()),
+				Title: cmp.Or(node.First("[itemprop=jobTitle],.title,.role,.job-title").Text(), node.First("p").Text()),
+			}
 			if p.Name == "" {
 				continue
 			}
@@ -167,12 +179,15 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 					link(&p, a.URL)
 				}
 			}
+			if node.Tag == "article" && p.LinkedInURL == "" && len(p.Profiles) == 0 && !personCard(node) {
+				continue
+			}
 			p.Evidence = li.Evidence(p, src, u, c.MethodHTML)
 			out = append(out, p)
 		}
 		return out, nil
 	}
-	p := c.Person{Website: u, Name: doc.First("[itemprop=name],.p-name,h1").Text()}
+	p := c.Person{Website: u, Name: cmp.Or(heading, doc.First("[itemprop=name]").Text())}
 	for _, a := range doc.Find("a[rel~=me],link[rel~=me]") {
 		href, _ := a.Attr("href")
 		link(&p, href)
@@ -186,6 +201,21 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 		return nil, nil
 	}
 	return []c.Person{p}, nil
+}
+
+func personCard(n *htmlx.Node) bool {
+	typ, _ := n.Attr("itemtype")
+	if strings.Contains(typ, "Person") || n.First("[itemprop=name],[itemprop=jobTitle],.name,.role,.p-name,.job-title") != nil {
+		return true
+	}
+	cls, _ := n.Attr("class")
+	for token := range strings.FieldsSeq(cls) {
+		switch token {
+		case "team-member", "person", "member", "personnel-card", "person-card", "staff-card":
+			return true
+		}
+	}
+	return false
 }
 
 func link(p *c.Person, raw string) {

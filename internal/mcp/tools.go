@@ -60,7 +60,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 		if _, dup := available[name]; dup || name == "audit_skill" {
 			return nil, fmt.Errorf("duplicate MCP tool %s", name)
 		}
-		available[name] = describe(name, spec)
+		available[name] = tool{spec: spec}
 		if len(spec.Path) == 2 && spec.Path[0] == "social" && name != "social_search" {
 			social[spec.Path[1]] = spec
 		}
@@ -69,7 +69,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 			links[spec.Path[1]] = spec
 		case "company enrich":
 			if name != "company_research" {
-				available["company_research"] = describe("company_research", spec)
+				available["company_research"] = tool{spec: spec}
 			}
 		}
 	}
@@ -78,9 +78,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 			MCP:  &c.MCPSpec{Title: "LinkedIn lookup", Description: "Read a public LinkedIn profile, company or job by URL.", ReadOnly: true, OpenWorld: true},
 			Args: []c.ArgSpec{{Name: "url", Kind: c.ArgString, Required: true, Help: "Public LinkedIn URL"}},
 		}
-		t := describe("linkedin_lookup", spec)
-		t.routes = links
-		available[t.Name] = t
+		available["linkedin_lookup"] = tool{spec: spec, routes: links}
 	}
 	if _, exists := available["social_search"]; !exists && len(social) > 0 {
 		platforms := slices.Sorted(maps.Keys(social))
@@ -92,15 +90,13 @@ func New(a *app.App, opts Options) (*Server, error) {
 			},
 			MaxLimit: 100,
 		}
-		t := describe("social_search", spec)
-		t.routes = social
-		available[t.Name] = t
+		available["social_search"] = tool{spec: spec, routes: social}
 	}
 	audit := c.EngineSpec{
 		MCP:  &c.MCPSpec{Title: "Audit skill", Description: "Check a local skill under the working directory without running it.", ReadOnly: true},
 		Args: []c.ArgSpec{{Name: "path", Kind: c.ArgString, Required: true}, {Name: "recursive", Kind: c.ArgBool}},
 	}
-	available["audit_skill"] = describe("audit_skill", audit)
+	available["audit_skill"] = tool{spec: audit}
 	var selected []string
 	defaults := true
 	if opts.Tools != "" {
@@ -136,7 +132,7 @@ func New(a *app.App, opts Options) (*Server, error) {
 	slices.Sort(selected)
 	for _, name := range slices.Compact(selected) {
 		t := available[name]
-		t.Name = opts.Prefix + name
+		t.ToolDefinition = describe(opts.Prefix+name, t.spec)
 		if len(t.Name) > 128 || strings.Trim(t.Name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") != "" {
 			return nil, c.UsageError("invalid MCP tool name or prefix")
 		}
@@ -170,7 +166,7 @@ func allowed(a c.ArgSpec) bool {
 	return !a.CLIOnly
 }
 
-func describe(name string, spec c.EngineSpec) tool {
+func describe(name string, spec c.EngineSpec) ToolDefinition {
 	m := spec.MCP
 	props := object{}
 	var required []string
@@ -228,9 +224,9 @@ func describe(name string, spec c.EngineSpec) tool {
 	if spec.Directed.SMTP {
 		description += " By default, verification attempts live SMTP recipient checks and can send full addresses to OpenPGP and hashes to Gravatar. Get approval or set no_smtp, no_pgp and no_gravatar to true."
 	}
-	return tool{ToolDefinition: ToolDefinition{Name: name, Title: m.Title, Description: description, InputSchema: schema, Annotations: object{
+	return ToolDefinition{Name: name, Title: m.Title, Description: description, InputSchema: schema, Annotations: object{
 		"readOnlyHint": m.ReadOnly, "destructiveHint": false, "idempotentHint": true, "openWorldHint": m.OpenWorld,
-	}}, spec: spec}
+	}}
 }
 
 func decode(raw json.RawMessage, t tool) (c.Input, error) {
@@ -282,6 +278,9 @@ func decode(raw json.RawMessage, t tool) (c.Input, error) {
 			}
 		case "sources":
 			in.Sources = v.([]string)
+			if len(in.Sources) == 0 {
+				return in, c.UsageError("sources must not be empty")
+			}
 		case "no_index":
 			in.NoIndex = v.(bool)
 		case "read":
@@ -337,6 +336,22 @@ func (s *Server) callTool(ctx context.Context, t tool, raw json.RawMessage) Tool
 			return result(t.Name, c.ErrorFrom(err), true, nil)
 		}
 		return result(t.Name, report, !report.OK, nil)
+	}
+	for i, id := range in.Sources {
+		if spec.Name() == "web search" {
+			id = "index." + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "index.")
+			in.Sources[i] = id
+		}
+		if !slices.ContainsFunc(spec.Sources, func(src c.SourceSpec) bool { return src.ID == id }) {
+			return result(t.Name, c.UsageError("unknown source: "+id), true, nil)
+		}
+	}
+	if spec.Name() == "web search" {
+		for _, engine := range in.List("engines") {
+			if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(engine)), "index.") == "local" {
+				return result(t.Name, c.UsageError("local search is not available in MCP"), true, nil)
+			}
+		}
 	}
 	opts := s.opts
 	opts.MaxRequests = min(opts.MaxRequests, spec.MaxRequests)
