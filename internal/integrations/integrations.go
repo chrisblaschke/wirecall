@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
@@ -72,45 +71,32 @@ const SkillPath = "skills/wirecall/SKILL.md"
 // Files returns the exact, deterministic file set for target.
 func Files(target string) ([]File, error) {
 	skill := File{SkillPath, []byte(Skill())}
-	var files []File
 	switch target {
-	case TargetClaudeCode:
-		files = []File{
-			{".claude-plugin/plugin.json", mustJSON(pluginManifest(nil))},
-			{".mcp.json", mustJSON(mcpConfig())},
-			skill,
-		}
-	case TargetCursor:
+	case TargetClaudeCode, TargetCursor:
 		m := pluginManifest(nil)
-		m.DisplayName = DisplayName
-		files = []File{
-			{".cursor-plugin/plugin.json", mustJSON(m)},
-			{"mcp.json", mustJSON(mcpConfig())},
-			skill,
+		manifest, config := ".claude-plugin/plugin.json", ".mcp.json"
+		if target == TargetCursor {
+			manifest, config = ".cursor-plugin/plugin.json", "mcp.json"
+			m.DisplayName = DisplayName
 		}
+		return []File{{manifest, mustJSON(m)}, {config, mustJSON(mcpConfig())}, skill}, nil
 	case TargetHermes:
-		files = []File{
-			{"plugin.yaml", []byte(hermesManifest())},
-			{"__init__.py", []byte(hermesInit())},
-			skill,
-		}
+		return []File{{"__init__.py", []byte(hermesInit())}, {"plugin.yaml", []byte(hermesManifest())}, skill}, nil
 	case TargetCodex:
 		m := pluginManifest(mcpConfig().MCPServers)
 		m.Skills = "./skills/"
-		files = []File{
+		return []File{
 			{".codex-plugin/plugin.json", mustJSON(m)},
 			{"openclaw.plugin.json", mustJSON(openClawManifest())},
 			skill,
-		}
+		}, nil
 	case TargetPi:
-		files = []File{skill}
+		return []File{skill}, nil
 	case TargetMCPRegistry:
-		files = []File{{"server.json", mustJSON(registryServer())}}
+		return []File{{"server.json", mustJSON(registryServer())}}, nil
 	default:
 		return nil, fmt.Errorf("unknown integration target %q (want one of: %s)", target, strings.Join(Targets(), ", "))
 	}
-	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
-	return files, nil
 }
 
 // mustJSON encodes with two-space indent, no HTML escaping and a final newline.

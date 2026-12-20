@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -59,10 +58,14 @@ func (r *Registry) register(spec contracts.EngineSpec, e contracts.Engine) {
 func (r *Registry) All() []contracts.Engine {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]contracts.Engine, 0, len(r.engines))
-	byPath := func(a, b *entry) int { return slices.Compare(a.key, b.key) }
-	for _, e := range slices.SortedFunc(maps.Values(r.engines), byPath) {
-		out = append(out, e.engine)
+	entries := make([]*entry, 0, len(r.engines))
+	for _, e := range r.engines {
+		entries = append(entries, e)
+	}
+	slices.SortFunc(entries, func(a, b *entry) int { return slices.Compare(a.key, b.key) })
+	out := make([]contracts.Engine, len(entries))
+	for i, e := range entries {
+		out[i] = e.engine
 	}
 	return out
 }

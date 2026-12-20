@@ -54,7 +54,7 @@ func (s *Session) Summary() contracts.NetworkSummary {
 func tracePath(u *url.URL) string {
 	parts := strings.Split(u.EscapedPath(), "/")
 	for i, p := range parts {
-		if strings.Contains(p, "@") || strings.Contains(strings.ToLower(p), "%40") {
+		if strings.Contains(p, "@") || strings.Contains(p, "%40") {
 			parts[i] = ":redacted"
 		}
 	}

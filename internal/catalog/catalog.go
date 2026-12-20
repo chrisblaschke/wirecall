@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
@@ -56,7 +57,7 @@ func LoadFS(fsys fs.FS) (*Catalog, error) {
 			return fmt.Errorf("%s: duplicate provider ID %q", path, p.ID)
 		}
 		c.providerByID[p.ID] = len(c.providers)
-		slices.SortFunc(p.Operations, compareOperations)
+		sortOperations(p.Operations)
 		for _, op := range p.Operations {
 			if _, ok := c.operationByID[op.ID]; ok {
 				return fmt.Errorf("%s: duplicate operation ID %q", path, op.ID)
@@ -70,8 +71,8 @@ func LoadFS(fsys fs.FS) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(c.providers, func(a, b contracts.ProviderSpec) int { return cmp.Compare(a.ID, b.ID) })
-	slices.SortFunc(c.operations, compareOperations)
+	sort.Slice(c.providers, func(i, j int) bool { return c.providers[i].ID < c.providers[j].ID })
+	sortOperations(c.operations)
 	for i, p := range c.providers {
 		c.providerByID[p.ID] = i
 	}
@@ -91,7 +92,10 @@ func LoadFS(fsys fs.FS) (*Catalog, error) {
 	return c, nil
 }
 
-func compareOperations(a, b contracts.OperationSpec) int { return cmp.Compare(a.ID, b.ID) }
+// Compare by index to avoid copying two entire operation specs per comparison.
+func sortOperations(ops []contracts.OperationSpec) {
+	sort.Slice(ops, func(i, j int) bool { return ops[i].ID < ops[j].ID })
+}
 
 func (c *Catalog) Providers() []contracts.ProviderSpec   { return slices.Clone(c.providers) }
 func (c *Catalog) Operations() []contracts.OperationSpec { return slices.Clone(c.operations) }

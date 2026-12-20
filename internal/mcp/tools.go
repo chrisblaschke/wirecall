@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,11 +44,11 @@ func New(a *app.App, opts Options) (*Server, error) {
 	if opts.MaxRequests < 0 || opts.MaxRequests > app.MCPMaxRequests {
 		return nil, c.UsageError("MCP max requests must be 1..100")
 	}
-	if opts.MaxRequests == 0 {
-		opts.MaxRequests = app.MCPMaxRequests
-	}
 	opts.Config.Search = nil
-	s := &Server{app: a, opts: app.Options{Config: opts.Config, MCP: true, MaxRequests: opts.MaxRequests}}
+	s := &Server{
+		app:  a,
+		opts: app.Options{Config: opts.Config, MCP: true, MaxRequests: cmp.Or(opts.MaxRequests, app.MCPMaxRequests)},
+	}
 	available := map[string]tool{}
 	links := map[string]c.EngineSpec{}
 	social := map[string]c.EngineSpec{}
@@ -100,12 +101,10 @@ func New(a *app.App, opts Options) (*Server, error) {
 	var selected []string
 	defaults := true
 	if opts.Tools != "" {
-		for _, item := range strings.Split(opts.Tools, ",") {
+		for item := range strings.SplitSeq(opts.Tools, ",") {
 			item = strings.TrimSpace(item)
 			name, add := strings.CutPrefix(item, "+")
-			if !add {
-				defaults = false
-			}
+			defaults = defaults && add
 			if _, ok := available[name]; !ok || name == "audit_skill" && !add {
 				return nil, c.UsageError("unknown or disabled MCP tool: " + item)
 			}
@@ -229,13 +228,17 @@ func describe(name string, spec c.EngineSpec) ToolDefinition {
 	}}
 }
 
+func argument[T any](b json.RawMessage) (any, error) {
+	var v T
+	err := json.Unmarshal(b, &v)
+	return v, err
+}
+
 func decode(raw json.RawMessage, t tool) (c.Input, error) {
 	in := c.Input{Args: object{}}
 	data := map[string]json.RawMessage{}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &data); err != nil || data == nil {
-			return in, c.UsageError("expected an arguments object")
-		}
+	if len(raw) > 0 && (json.Unmarshal(raw, &data) != nil || data == nil) {
+		return in, c.UsageError("expected an arguments object")
 	}
 	props := t.InputSchema["properties"].(object)
 	for k, b := range data {
@@ -247,25 +250,15 @@ func decode(raw json.RawMessage, t tool) (c.Input, error) {
 		var err error
 		switch p["type"] {
 		case "integer":
-			var n int
-			err = json.Unmarshal(b, &n)
-			v = n
+			v, err = argument[int](b)
 		case "array":
-			var list []string
-			err = json.Unmarshal(b, &list)
-			v = list
+			v, err = argument[[]string](b)
 		case "boolean":
-			var yes bool
-			err = json.Unmarshal(b, &yes)
-			v = yes
+			v, err = argument[bool](b)
 		case "object":
-			var m map[string]string
-			err = json.Unmarshal(b, &m)
-			v = m
+			v, err = argument[map[string]string](b)
 		default:
-			var str string
-			err = json.Unmarshal(b, &str)
-			v = str
+			v, err = argument[string](b)
 		}
 		if err != nil {
 			return in, c.UsageError("wrong type for " + k)
@@ -303,28 +296,26 @@ func (s *Server) callTool(ctx context.Context, t tool, raw json.RawMessage) Tool
 		return result(t.Name, c.ErrorFrom(err), true, nil)
 	}
 	spec := t.spec
-	if t.routes != nil && in.String("platform") != "" {
-		spec = t.routes[in.String("platform")]
-		delete(in.Args, "platform")
-		if err := args.Validate(spec, &in); err != nil {
-			return result(t.Name, c.ErrorFrom(err), true, nil)
-		}
-	} else if t.routes != nil {
-		url := in.String("url")
-		var ok bool
-		spec, ok = t.routes[args.LinkedInRoute(url)]
-		if !ok {
-			return result(t.Name, c.UsageError("expected a supported public LinkedIn URL"), true, nil)
-		}
-		in.Args = object{}
-		for _, a := range spec.Args {
-			if a.Positional && allowed(a) {
-				if a.Kind == c.ArgList {
-					in.Args[a.Name] = []string{url}
-				} else {
+	if t.routes != nil {
+		if platform := in.String("platform"); platform != "" {
+			spec = t.routes[platform]
+			delete(in.Args, "platform")
+		} else {
+			url := in.String("url")
+			var ok bool
+			spec, ok = t.routes[args.LinkedInRoute(url)]
+			if !ok {
+				return result(t.Name, c.UsageError("expected a supported public LinkedIn URL"), true, nil)
+			}
+			in.Args = object{}
+			for _, a := range spec.Args {
+				if a.Positional && allowed(a) {
 					in.Args[a.Name] = url
+					if a.Kind == c.ArgList {
+						in.Args[a.Name] = []string{url}
+					}
+					break
 				}
-				break
 			}
 		}
 		if err := args.Validate(spec, &in); err != nil {
@@ -337,18 +328,19 @@ func (s *Server) callTool(ctx context.Context, t tool, raw json.RawMessage) Tool
 		}
 		return result(t.Name, report, !report.OK, nil)
 	}
+	web := spec.Name() == "web search"
 	for i, id := range in.Sources {
-		if spec.Name() == "web search" {
-			id = "index." + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "index.")
+		if web {
+			id = "index." + c.IndexName(id)
 			in.Sources[i] = id
 		}
 		if !slices.ContainsFunc(spec.Sources, func(src c.SourceSpec) bool { return src.ID == id }) {
 			return result(t.Name, c.UsageError("unknown source: "+id), true, nil)
 		}
 	}
-	if spec.Name() == "web search" {
+	if web {
 		for _, engine := range in.List("engines") {
-			if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(engine)), "index.") == "local" {
+			if c.IndexName(engine) == "local" {
 				return result(t.Name, c.UsageError("local search is not available in MCP"), true, nil)
 			}
 		}

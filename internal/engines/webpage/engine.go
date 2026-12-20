@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
 )
@@ -135,8 +133,9 @@ func (e Engine) Plan(in contracts.Input) (contracts.EnginePlan, error) {
 }
 
 func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) contracts.EngineResult {
-	res := contracts.NewResult(e.Spec().Name())
-	if _, err := e.Plan(in); err != nil {
+	p, err := e.Plan(in)
+	res := contracts.NewResult(p.Command)
+	if err != nil {
 		res.Fail(err)
 		return res
 	}
@@ -157,38 +156,11 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 }
 
 // Keep result order deterministic and bound in-flight memory.
-func parallel(n int, fn func(int)) {
-	var wg sync.WaitGroup
-	var next atomic.Int64
-	for range min(4, n) {
-		wg.Go(func() {
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= n {
-					return
-				}
-				fn(i)
-			}
-		})
-	}
-	wg.Wait()
-}
+func parallel(n int, fn func(int)) { contracts.Parallel(n, 4, fn) }
 
 func report(res *contracts.EngineResult, req contracts.HTTPRequest, err error, count int) {
-	u, _ := url.Parse(req.URL)
-	status := contracts.SourceStatus{ID: req.Source, Status: contracts.SourceOK, Items: count}
-	if u != nil {
-		status.Origin = u.Scheme + "://" + u.Host
-	}
-	if count == 0 {
-		status.Status = contracts.SourceEmpty
-	}
+	status := req.Status(count, err)
 	if err != nil {
-		status.Status = contracts.SourceFailed
-		if d := contracts.ErrorFrom(err); d.ExitCode == contracts.ExitUpstreamRefused || d.ExitCode == contracts.ExitPolicy {
-			status.Status = contracts.SourceBlocked
-		}
-		status.Reason = err.Error()
 		res.Warn(strings.TrimSpace(status.Origin+" "+status.Status+": "+status.Reason), true)
 	}
 	res.Source(status)

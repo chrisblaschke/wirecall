@@ -153,23 +153,18 @@ func PersonFromLD(g htmlx.LDGraph, v object, src, u string) c.Person {
 			org = nested
 		}
 		item := c.ExperienceItem{
-			Company:    value(org["name"]),
+			Company:    cmp.Or(value(org["name"]), value(cmp.Or(role["worksFor"], x))),
 			CompanyURL: value(org["url"]),
 			Title:      cmp.Or(value(role["roleName"]), value(role["jobTitle"])),
 			Start:      date(value(role["startDate"])),
 			End:        date(value(role["endDate"])),
 		}
 		if item.Company == "" {
-			item.Company = value(cmp.Or(role["worksFor"], x))
-		}
-		if item.Company == "" {
 			continue
 		}
 		if p.Company == "" && item.End == "" {
 			p.Company = item.Company
-			if p.Title == "" {
-				p.Title = item.Title
-			}
+			p.Title = cmp.Or(p.Title, item.Title)
 		}
 		p.Experience = append(p.Experience, item)
 	}
@@ -215,14 +210,13 @@ func history(doc *htmlx.Node, p *c.Person, u string) {
 			i = len(p.Experience)
 			p.Experience = append(p.Experience, x)
 		} else {
-			y := p.Experience[i]
+			y := &p.Experience[i]
 			y.Start = cmp.Or(y.Start, x.Start)
 			y.End = cmp.Or(y.End, x.End)
 			y.Title = cmp.Or(y.Title, x.Title)
 			y.CompanyURL = cmp.Or(y.CompanyURL, x.CompanyURL)
 			y.Location = cmp.Or(y.Location, x.Location)
 			y.Description = cmp.Or(y.Description, x.Description)
-			p.Experience[i] = y
 		}
 		add(fmt.Sprintf("experience[%d]", i), x)
 	}

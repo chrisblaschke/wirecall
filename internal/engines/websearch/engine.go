@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/engines/webpage"
@@ -69,7 +68,7 @@ func (e Engine) Plan(in contracts.Input) (contracts.EnginePlan, error) {
 		endpoint, _, _ := strings.Cut(req.URL, "?")
 		p.Targets = append(p.Targets, contracts.PlannedAction{Kind: contracts.EventHTTP, Source: req.Source, Class: contracts.ClassFixed, Method: "GET", Target: endpoint, Sends: []string{"your search query and search filters"}})
 	}
-	p.Targets = append(p.Targets, contracts.PlannedAction{Kind: contracts.EventHTTP, Source: "local", Class: contracts.ClassLocal, Method: "GET or POST", Target: "<WIRECALL_SEARCH_URL, if configured>", Note: "CLI only; replaces public indexes when configured", Sends: []string{"your search query and search filters"}})
+	p.AddLocalIndex([]string{"your search query and search filters"})
 	if in.Read > 0 {
 		p.Targets = append(p.Targets, contracts.PlannedAction{Kind: contracts.EventHTTP, Source: "discovered", Class: contracts.ClassDiscovered, Method: "GET", Target: fmt.Sprintf("<up to %d top result URLs>", in.Read), Sends: []string{"result URL path and query"}})
 	}
@@ -83,7 +82,7 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 		return res
 	}
 	q := query(in)
-	var hits []contracts.SearchHit
+	var rep contracts.SearchReport
 	var err error
 	var rows []sourceResult
 	searcher := env.Search
@@ -91,19 +90,12 @@ func (e Engine) Run(ctx context.Context, in contracts.Input, env contracts.Env) 
 		searcher = &Searcher{Net: env.Net}
 	}
 	if live, ok := searcher.(*Searcher); ok {
-		hits, rows, err = live.search(ctx, q)
-		for _, row := range rows {
-			res.Source(row.status)
-			if row.status.Reason != "" {
-				res.Warn(row.status.ID+": "+row.status.Reason, true)
-			}
-		}
+		rep, rows, err = live.detailed(ctx, q)
 	} else {
-		var rep contracts.SearchReport
 		rep, err = searcher.SearchDetailed(ctx, q)
-		hits = rep.Hits
-		rep.Record(&res)
 	}
+	rep.Record(&res)
+	hits := rep.Hits
 	if err != nil {
 		res.Fail(err)
 		return res
@@ -129,26 +121,19 @@ func readHits(ctx context.Context, net contracts.Net, in contracts.Input, hits [
 	}
 	objective := cmp.Or(in.String("objective"), in.String("query"))
 	input := contracts.Input{Args: map[string]any{"objective": objective}}
-	var wg sync.WaitGroup
 	warnings := make([]string, min(in.Read, len(hits)))
-	slots := make(chan struct{}, 4)
-	for i := range warnings {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			raw := cmp.Or(original[hits[i].URL], hits[i].URL)
-			p, err := webpage.Read(ctx, net, contracts.HTTPRequest{URL: raw, Source: "discovered", Method: "GET"}, input)
-			if err != nil {
-				warnings[i] = fmt.Sprintf("read rank %d: %s", i+1, err)
-				return
-			}
-			hits[i].Excerpt = p.Excerpt
-			if p.Truncated {
-				warnings[i] = fmt.Sprintf("read rank %d: truncated", i+1)
-			}
-		})
-	}
-	wg.Wait()
+	contracts.Parallel(len(warnings), 4, func(i int) {
+		raw := cmp.Or(original[hits[i].URL], hits[i].URL)
+		p, err := webpage.Read(ctx, net, contracts.HTTPRequest{URL: raw, Source: "discovered", Method: "GET"}, input)
+		if err != nil {
+			warnings[i] = fmt.Sprintf("read rank %d: %s", i+1, err)
+			return
+		}
+		hits[i].Excerpt = p.Excerpt
+		if p.Truncated {
+			warnings[i] = fmt.Sprintf("read rank %d: truncated", i+1)
+		}
+	})
 	for _, w := range warnings {
 		if w != "" {
 			res.Warn(w, true)

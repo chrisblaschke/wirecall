@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func (cmd *command) local(name string, argv []string) error {
 		f.BoolVar(&http, "http", false, "Authenticated loopback HTTP instead of stdio")
 		f.StringVar(&opts.Prefix, "tool-prefix", "", "Literal tool name prefix")
 		f.StringVar(&opts.Tools, "tools", "", "Comma-separated allowlist, +name adds to defaults")
-		f.IntVar(&opts.MaxRequests, "max-requests", 100, "Maximum requests per invocation")
+		f.IntVar(&opts.MaxRequests, "max-requests", app.MCPMaxRequests, "Maximum requests per invocation")
 	case "verify":
 		f.BoolVar(&origins, "origins", false, "List fixed origins")
 		f.BoolVar(&self, "self", false, "Verify source in current directory")
@@ -210,10 +211,7 @@ func (cmd *command) local(name string, argv []string) error {
 		if skill != "" {
 			return cmd.audit(skill, true, c.SeverityLow, machine)
 		}
-		if repo == "" {
-			repo = "."
-		}
-		return cmd.verify(repo, machine)
+		return cmd.verify(cmp.Or(repo, "."), machine)
 	}
 	return err
 }

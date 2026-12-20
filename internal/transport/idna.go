@@ -61,7 +61,8 @@ func isASCII(s string) bool {
 
 // punycode is the RFC 3492 section 6.3 encoder.
 func punycode(s string) (string, error) {
-	const base, tmin, tmax = 36, 1, 26
+	const digits = "abcdefghijklmnopqrstuvwxyz0123456789"
+	const base, tmin, tmax = len(digits), 1, 26
 	runes := []rune(s)
 	out := make([]byte, 0, len(s)+8)
 	for _, r := range runes {
@@ -69,9 +70,9 @@ func punycode(s string) (string, error) {
 			out = append(out, byte(r))
 		}
 	}
-	b := len(out)
-	h := b
-	if b > 0 {
+	basic := len(out)
+	h := basic
+	if basic > 0 {
 		out = append(out, '-')
 	}
 	n, delta, bias := 128, 0, 72
@@ -100,11 +101,11 @@ func punycode(s string) (string, error) {
 				if q < t {
 					break
 				}
-				out = append(out, punyDigit(t+(q-t)%(base-t)))
+				out = append(out, digits[t+(q-t)%(base-t)])
 				q = (q - t) / (base - t)
 			}
-			out = append(out, punyDigit(q))
-			bias = punyAdapt(delta, h+1, h == b)
+			out = append(out, digits[q])
+			bias = punyAdapt(delta, h+1, h == basic)
 			delta = 0
 			h++
 		}
@@ -112,13 +113,6 @@ func punycode(s string) (string, error) {
 		n++
 	}
 	return string(out), nil
-}
-
-func punyDigit(d int) byte {
-	if d < 26 {
-		return byte('a' + d)
-	}
-	return byte('0' + d - 26)
 }
 
 func punyAdapt(delta, points int, first bool) int {

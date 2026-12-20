@@ -216,11 +216,7 @@ func truncate(s string, w int) string {
 	if utf8.RuneCountInString(s) <= w {
 		return s
 	}
-	r := []rune(s)
-	if w == 1 {
-		return "…"
-	}
-	return string(r[:w-1]) + "…"
+	return string([]rune(s)[:w-1]) + "…"
 }
 
 func pad(s string, w int) string {

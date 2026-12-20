@@ -3,6 +3,7 @@
 package skillcheck
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"io/fs"
@@ -24,17 +25,8 @@ type Options struct {
 }
 
 func rank(s contracts.Severity) int {
-	switch s {
-	case contracts.SeverityCritical:
-		return 4
-	case contracts.SeverityHigh, "":
-		return 3
-	case contracts.SeverityMedium:
-		return 2
-	case contracts.SeverityLow:
-		return 1
-	}
-	return 0
+	levels := [...]contracts.Severity{contracts.SeverityLow, contracts.SeverityMedium, contracts.SeverityHigh, contracts.SeverityCritical}
+	return 1 + slices.Index(levels[:], cmp.Or(s, contracts.SeverityHigh)) // zero if unknown
 }
 
 // ShouldFail evaluates the findings independently of the original threshold.
@@ -44,12 +36,9 @@ func ShouldFail(report *contracts.SkillAuditReport, failOn contracts.Severity) b
 	if report == nil || threshold == 0 {
 		return true
 	}
-	for _, f := range report.Findings {
-		if rank(f.Severity) >= threshold {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(report.Findings, func(f contracts.SkillFinding) bool {
+		return rank(f.Severity) >= threshold
+	})
 }
 
 func newReport(path string, opts Options) (*contracts.SkillAuditReport, error) {
@@ -86,13 +75,7 @@ func ScanPath(path string, opts Options) (*contracts.SkillAuditReport, error) {
 	if !info.IsDir() {
 		dir, name = filepath.Dir(path), filepath.Base(path)
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-
-	return scanTree(root, name, report, opts)
+	return scanTree(dir, name, report, opts)
 }
 
 // ScanLocal confines all lookups, including intermediate symlinks, to the
@@ -101,19 +84,19 @@ func ScanLocal(path string, opts Options) (*contracts.SkillAuditReport, error) {
 	if !filepath.IsLocal(path) || path == "-" {
 		return nil, fmt.Errorf("expected a local skill path")
 	}
-	root, err := os.OpenRoot(".")
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
 	report, err := newReport(path, opts)
 	if err != nil {
 		return nil, err
 	}
-	return scanTree(root, filepath.ToSlash(filepath.Clean(path)), report, opts)
+	return scanTree(".", filepath.ToSlash(filepath.Clean(path)), report, opts)
 }
 
-func scanTree(root *os.Root, name string, report *contracts.SkillAuditReport, opts Options) (*contracts.SkillAuditReport, error) {
+func scanTree(dir, name string, report *contracts.SkillAuditReport, opts Options) (*contracts.SkillAuditReport, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	info, err := root.Lstat(filepath.FromSlash(name))
 	if err != nil {
 		return nil, err
@@ -226,10 +209,7 @@ func ScanReader(name string, r io.Reader, opts Options) (*contracts.SkillAuditRe
 }
 
 func scan(report *contracts.SkillAuditReport, file string, r io.Reader, opts Options) error {
-	limit := opts.MaxFileSizeBytes
-	if limit == 0 {
-		limit = 2 << 20
-	}
+	limit := cmp.Or(opts.MaxFileSizeBytes, 2<<20)
 	data, err := io.ReadAll(io.LimitReader(r, limit))
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)

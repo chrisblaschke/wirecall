@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	li "github.com/chrisblaschke/wirecall/internal/engines/linkedin"
@@ -111,16 +110,7 @@ func identify(raw string) (string, string) {
 func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 	s := e.Spec()
 	p := c.EnginePlan{Command: s.Name(), MaxRequests: s.MaxRequests}
-	directed := func(u string) {
-		p.Targets = append(p.Targets, c.PlannedAction{
-			Kind:   c.EventHTTP,
-			Class:  c.ClassDirected,
-			Source: "directed",
-			Method: "GET",
-			Target: u,
-			Sends:  []string{"public page path"},
-		})
-	}
+	directed := func(u string) { p.AddPage("GET", u, "public page path") }
 	kind, value := identify(in.String("target"))
 	if e.Kind == "find" {
 		d := strings.ToLower(in.String("domain"))
@@ -143,41 +133,23 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 		}
 		if deep(in) {
 			p.Targets = append(p.Targets, c.PlannedAction{
-				Kind:   c.EventHTTP,
-				Method: "GET",
-				Class:  c.ClassDiscovered,
-				Source: "discovered",
-				Target: "<public profile website>",
-				Sends:  []string{"published website path"},
+				Kind: c.EventHTTP, Method: "GET", Class: c.ClassDiscovered, Source: "discovered",
+				Target: "<public profile website>", Sends: []string{"published website path"},
 			})
 		}
 	}
-	localPlanned := false
 	for _, src := range s.Sources {
 		if !in.UseSource(src) || src.ID == gv.ID && kind != "email" {
 			continue
 		}
-		if src.Index && !localPlanned {
-			p.Targets = append(p.Targets, c.PlannedAction{
-				Kind:   c.EventHTTP,
-				Class:  c.ClassLocal,
-				Source: "local",
-				Method: "GET or POST",
-				Target: "<WIRECALL_SEARCH_URL, if configured>",
-				Sends:  src.Sends,
-				Note:   "CLI only; replaces public indexes when configured",
-			})
-			localPlanned = true
-		}
-		for _, o := range src.Origins {
-			p.Targets = append(p.Targets, c.PlannedAction{Kind: c.EventHTTP, Class: c.ClassFixed, Source: src.ID, Target: o, Method: "GET", Sends: src.Sends})
-		}
+		p.AddSource(src)
 	}
 	return p, nil
 }
 func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
-	r := c.NewResult(e.Spec().Name())
-	if _, err := e.Plan(in); err != nil {
+	p, err := e.Plan(in)
+	r := c.NewResult(p.Command)
+	if err != nil {
 		r.Fail(err)
 		return r
 	}
@@ -212,20 +184,14 @@ func gather(r *c.EngineResult, tasks []lookup) ([]c.Person, error) {
 	samples := make([][]c.Person, len(tasks))
 	reports := make([]c.SearchReport, len(tasks))
 	errs := make([]error, len(tasks))
-	slots := make(chan struct{}, 6)
-	var wg sync.WaitGroup
-	for i, t := range tasks {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			if t.report != nil {
-				samples[i], reports[i], errs[i] = t.report()
-			} else {
-				samples[i], errs[i] = t.run()
-			}
-		})
-	}
-	wg.Wait()
+	c.Parallel(len(tasks), 6, func(i int) {
+		t := tasks[i]
+		if t.report != nil {
+			samples[i], reports[i], errs[i] = t.report()
+		} else {
+			samples[i], errs[i] = t.run()
+		}
+	})
 	var out []c.Person
 	var failed error
 	success := false
@@ -234,24 +200,15 @@ func gather(r *c.EngineResult, tasks []lookup) ([]c.Person, error) {
 		rep.Record(r)
 		rows := samples[i]
 		out = append(out, rows...)
-		status := c.SourceStatus{ID: task.src, Status: c.SourceOK, Items: len(rows)}
-		if err == nil || len(rows) > 0 {
-			success = true
-		}
+		status := c.NewSourceStatus(task.src, len(rows), err)
+		success = success || err == nil || len(rows) > 0
 		if err != nil {
-			status.Status = c.SourceFailed
-			status.Reason = err.Error()
-			if code := c.ErrorFrom(err).ExitCode; code == c.ExitPolicy || code == c.ExitUpstreamRefused {
-				status.Status = c.SourceBlocked
-				failed = err
-			} else if failed == nil {
+			if status.Status == c.SourceBlocked || failed == nil {
 				failed = err
 			}
 			if len(rep.Warnings) == 0 {
 				r.Warn(fmt.Sprintf("%s: %v", task.src, err), true)
 			}
-		} else if len(rows) == 0 {
-			status.Status = c.SourceEmpty
 		}
 		if len(rep.Sources) == 0 {
 			r.Source(status)

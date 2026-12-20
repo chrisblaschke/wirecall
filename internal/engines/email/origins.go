@@ -68,20 +68,14 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 		}
 		domains = append(domains, d)
 		for _, path := range paths {
-			p.Targets = append(p.Targets, c.PlannedAction{
-				Kind:   c.EventHTTP,
-				Method: "GET",
-				Class:  c.ClassDirected,
-				Source: "directed",
-				Target: "https://" + d + path,
-				Sends:  []string{"public page path"},
-			})
+			p.AddPage("GET", "https://"+d+path, "public page path")
 		}
 	} else {
-		if len(in.List("email")) == 0 || len(in.List("email")) > 25 {
+		addresses := in.List("email")
+		if len(addresses) == 0 || len(addresses) > 25 {
 			return p, c.UsageError("provide 1 to 25 addresses")
 		}
-		for _, address := range in.List("email") {
+		for _, address := range addresses {
 			if d, ok := parse(address); ok {
 				domains = append(domains, d)
 			}
@@ -90,26 +84,11 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 			return p, nil
 		}
 	}
-	localPlanned := false
 	for _, src := range s.Sources {
 		if !in.UseSource(src) || src.ID == avatar.ID && (!verify || in.Bool("no-gravatar", false)) || src.ID == key.ID && in.Bool("no-pgp", false) {
 			continue
 		}
-		if src.Index && !localPlanned {
-			p.Targets = append(p.Targets, c.PlannedAction{
-				Kind:   c.EventHTTP,
-				Class:  c.ClassLocal,
-				Source: "local",
-				Method: "GET or POST",
-				Target: "<WIRECALL_SEARCH_URL, if configured>",
-				Sends:  src.Sends,
-				Note:   "CLI only; replaces public indexes when configured",
-			})
-			localPlanned = true
-		}
-		for _, origin := range src.Origins {
-			p.Targets = append(p.Targets, c.PlannedAction{Kind: c.EventHTTP, Method: "GET", Class: c.ClassFixed, Source: src.ID, Target: origin, Sends: src.Sends})
-		}
+		p.AddSource(src)
 	}
 	if !verify {
 		return p, nil
@@ -141,8 +120,9 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 }
 
 func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
-	r := c.NewResult(e.Spec().Name())
-	if _, err := e.Plan(in); err != nil {
+	p, err := e.Plan(in)
+	r := c.NewResult(p.Command)
+	if err != nil {
 		r.Fail(err)
 		return r
 	}

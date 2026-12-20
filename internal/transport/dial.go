@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"strconv"
@@ -48,7 +49,10 @@ func acquire(ctx context.Context, host string, local bool) (release func(), err 
 	h := hosts[host]
 	if h == nil {
 		if len(hosts) >= maxHosts {
-			evictIdle(time.Now())
+			now := time.Now()
+			maps.DeleteFunc(hosts, func(_ string, h *hostState) bool {
+				return h.users == 0 && !h.next.After(now)
+			})
 		}
 		h = &hostState{slots: make(chan struct{}, perHost)}
 		hosts[host] = h
@@ -106,16 +110,6 @@ waitForSlot:
 	return nil, ctx.Err()
 }
 
-// evictIdle drops hosts nobody holds whose pacing gap has passed. Caller
-// holds hostMu.
-func evictIdle(now time.Time) {
-	for name, h := range hosts {
-		if h.users == 0 && !h.next.After(now) {
-			delete(hosts, name)
-		}
-	}
-}
-
 // noHostError marks a name with no A or AAAA records (NXDOMAIN or NODATA).
 // It unwraps to the NetError callers report.
 type noHostError struct{ *contracts.NetError }
@@ -148,9 +142,9 @@ func (s *Session) lookupIPs(ctx context.Context, class, host string) ([]netip.Ad
 		addrs, err = s.resolver.LookupNetIP(ctx, "ip", host)
 	}
 	s.record(contracts.NetEvent{Kind: contracts.EventDNS, Class: class, QType: "A/AAAA", Name: host, Answers: len(addrs), DurationMs: since(start)})
-	var dnsErr *net.DNSError
+	dnsErr, _ := errors.AsType[*net.DNSError](err)
 	switch {
-	case err == nil && len(addrs) == 0, errors.As(err, &dnsErr) && dnsErr.IsNotFound:
+	case err == nil && len(addrs) == 0, dnsErr != nil && dnsErr.IsNotFound:
 		return nil, noHostError{&contracts.NetError{Kind: contracts.ErrUnreachable, Msg: "no addresses for " + host}}
 	case err != nil:
 		return nil, &contracts.NetError{Kind: contracts.ErrUnreachable, Msg: "cannot resolve " + host}
@@ -176,15 +170,14 @@ func (s *Session) dialChecked(ctx context.Context, class, network, host string, 
 			return nil, errBlocked{"address of " + host + " is not public"}
 		}
 	}
-	d := net.Dialer{Timeout: dialTimeout}
+	connect := s.connect
+	if connect == nil {
+		connect = (&net.Dialer{Timeout: dialTimeout}).DialContext
+	}
 	for _, ip := range addrs {
 		addr := net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(port))
 		var conn net.Conn
-		if s.connect != nil {
-			conn, err = s.connect(ctx, network, addr)
-		} else {
-			conn, err = d.DialContext(ctx, network, addr)
-		}
+		conn, err = connect(ctx, network, addr)
 		if err == nil {
 			return conn, nil
 		}
@@ -210,9 +203,8 @@ func (s *Session) dialHTTP(ctx context.Context, network, addr string) (net.Conn,
 	class, _ := ctx.Value(classKey{}).(string)
 	loopback := false
 	if class == contracts.ClassLocal && s.local != nil && s.local.Loopback {
-		if t, err := parseTarget(s.local.Origin); err == nil && t.host == host && t.port == port {
-			loopback = true
-		}
+		t, err := parseTarget(s.local.Origin)
+		loopback = err == nil && t.host == host && t.port == port
 	}
 	return s.dialChecked(ctx, class, network, host, port, loopback)
 }

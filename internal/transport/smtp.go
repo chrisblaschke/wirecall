@@ -31,8 +31,8 @@ const (
 func port25Down() bool { return time.Now().UnixNano() < port25DownUntil.Load() }
 
 func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	ne, ok := errors.AsType[net.Error](err)
+	return ok && ne.Timeout()
 }
 
 // ProbeSMTP asks the domain's mail servers whether they accept recipients.
@@ -59,23 +59,16 @@ func (s *Session) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contrac
 	if err != nil {
 		return res, s.refuse(contracts.ErrScope, ev, err.Error())
 	}
-	unknown := func(reason string) (contracts.SMTPResult, error) {
-		res.Reason = reason
-		for _, r := range rcpts {
-			res.Recipients = append(res.Recipients, contracts.SMTPRecipientResult{Address: r, Probe: isProbe(r), Verdict: "unknown", Reason: reason})
-		}
-		return res, nil
-	}
 	if port25Down() {
-		return unknown("smtp_unreachable")
+		return unknown(res, rcpts, "smtp_unreachable")
 	}
-	if err := s.take(); err != nil {
-		return res, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
+	if err := s.take(ev); err != nil {
+		return res, err
 	}
 	start := time.Now()
 	hosts, reason := s.mxHosts(ctx, domain)
 	if reason != "" {
-		return unknown(reason)
+		return unknown(res, rcpts, reason)
 	}
 	var conn net.Conn
 	var blocked errBlocked
@@ -98,7 +91,7 @@ func (s *Session) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contrac
 		if allTimedOut && ctx.Err() == nil {
 			port25DownUntil.Store(time.Now().Add(port25TTL).UnixNano())
 		}
-		return unknown("smtp_unreachable")
+		return unknown(res, rcpts, "smtp_unreachable")
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -107,16 +100,23 @@ func (s *Session) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contrac
 	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 		res.IP = a.IP.String()
 	}
-	out, err := s.converse(conn, p.HELO, rcpts, res, unknown)
+	out, err := s.converse(conn, p.HELO, rcpts, res)
 	out.Ms = since(start)
 	ev.Name, ev.IP, ev.SMTPStages, ev.DurationMs, ev.Reason = out.MXHost, out.IP, out.Stages, out.Ms, out.Reason
 	s.record(ev)
 	return out, err
 }
 
+func unknown(res contracts.SMTPResult, rcpts []string, reason string) (contracts.SMTPResult, error) {
+	res.Reason = reason
+	for _, addr := range rcpts {
+		res.Recipients = append(res.Recipients, contracts.SMTPRecipientResult{Address: addr, Probe: isProbe(addr), Verdict: "unknown", Reason: reason})
+	}
+	return res, nil
+}
+
 // converse runs the dialogue on a checked connection.
-func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contracts.SMTPResult,
-	unknown func(string) (contracts.SMTPResult, error)) (contracts.SMTPResult, error) {
+func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contracts.SMTPResult) (contracts.SMTPResult, error) {
 	stage := func(cmd string, err error) (int, string, string) {
 		code, enhanced, msg := smtpReply(err)
 		res.Stages = append(res.Stages, cmd+" "+strconv.Itoa(code))
@@ -125,9 +125,7 @@ func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contr
 	c, err := smtp.NewClient(conn, res.MXHost)
 	if err != nil {
 		code, enhanced, msg := stage("BANNER", err)
-		r, _ := unknown(refusalReason(code, enhanced, msg))
-		r.Stages, r.MXHost, r.IP = res.Stages, res.MXHost, res.IP
-		return r, nil
+		return unknown(res, rcpts, refusalReason(code, enhanced, msg))
 	}
 	defer c.Close()
 	if helo == "" || strings.ContainsAny(helo, " \r\n") {
@@ -138,10 +136,8 @@ func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contr
 	}
 	// EHLO is sent lazily before MAIL, so a failure here may be either.
 	if code, enhanced, msg := stage("MAIL", c.Mail("")); code >= 400 {
-		r, _ := unknown(refusalReason(code, enhanced, msg))
-		r.Stages, r.MXHost, r.IP = res.Stages, res.MXHost, res.IP
 		c.Quit()
-		return r, nil
+		return unknown(res, rcpts, refusalReason(code, enhanced, msg))
 	}
 	// Each reply is kept with its own recipient: one greylisted or
 	// policy-blocked address (or the catch-all probe) says nothing about the
@@ -149,9 +145,7 @@ func (s *Session) converse(conn net.Conn, helo string, rcpts []string, res contr
 	for _, addr := range rcpts {
 		code, enhanced, msg := stage("RCPT", c.Rcpt(addr))
 		verdict, reason := rcptVerdict(code, enhanced, msg)
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		msg = msg[:min(len(msg), 200)]
 		res.Recipients = append(res.Recipients, contracts.SMTPRecipientResult{Address: addr, Probe: isProbe(addr),
 			Code: code, Enhanced: enhanced, Message: msg, Verdict: verdict, Reason: reason})
 	}
@@ -234,8 +228,8 @@ func smtpReply(err error) (int, string, string) {
 	if err == nil {
 		return 250, "", ""
 	}
-	var te *textproto.Error
-	if !errors.As(err, &te) {
+	te, ok := errors.AsType[*textproto.Error](err)
+	if !ok {
 		return 0, "", "connection lost"
 	}
 	msg := strings.TrimSpace(te.Msg)

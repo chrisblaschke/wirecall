@@ -13,13 +13,21 @@ import (
 // Fields may also be comma-separated ("a,b.c"). With no fields, data is
 // returned unchanged. Typed values are converted to their JSON shape first.
 func ProjectFields(data any, fields []string) any {
-	paths := splitFields(fields)
-	if len(paths) == 0 || data == nil {
+	keys := splitFields(fields)
+	if len(keys) == 0 || data == nil {
 		return data
 	}
-	split := fieldPaths(paths)
+	fieldsByKey := selection{}
+	for _, key := range keys {
+		fieldsByKey.add(key)
+	}
 	return mapItems(normalize(data), func(item any) any {
-		return projectObject(normalize(item), split)
+		v := normalize(item)
+		if _, ok := v.(map[string]any); !ok {
+			return v
+		}
+		out, _ := fieldsByKey.pick(v)
+		return out
 	})
 }
 
@@ -47,74 +55,50 @@ func splitFields(fields []string) []string {
 	return out
 }
 
-func projectObject(v any, paths [][]string) any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return v
-	}
-	out := map[string]any{}
-	for _, p := range paths {
-		if sub, ok := pick(m, p); ok {
-			merge(out, sub)
+// A nil child selects the whole field, overriding any narrower paths.
+// Build the selection once so sibling paths share the same output object.
+type selection map[string]selection
+
+func (s selection) add(path string) {
+	for s != nil {
+		key, rest, nested := strings.Cut(path, ".")
+		if !nested {
+			s[key] = nil
+			return
 		}
+		if _, ok := s[key]; !ok {
+			s[key] = selection{}
+		}
+		s, path = s[key], rest
 	}
-	return out
 }
 
-// pick returns v reduced to path, keeping the enclosing structure.
-func pick(v any, path []string) (any, bool) {
-	if len(path) == 0 {
+func (s selection) pick(v any) (any, bool) {
+	if s == nil {
 		return v, true
 	}
 	switch t := v.(type) {
 	case map[string]any:
-		child, ok := t[path[0]]
-		if !ok {
-			return nil, false
+		out := map[string]any{}
+		for k, child := range s {
+			if x, ok := t[k]; ok {
+				if sub, ok := child.pick(x); ok {
+					out[k] = sub
+				}
+			}
 		}
-		sub, ok := pick(child, path[1:])
-		if !ok {
-			return nil, false
-		}
-		return map[string]any{path[0]: sub}, true
+		return out, len(out) > 0
 	case []any:
 		out := make([]any, len(t))
 		found := false
 		for i, item := range t {
-			if sub, ok := pick(item, path); ok {
+			if sub, ok := s.pick(item); ok {
 				out[i], found = sub, true
 			}
 		}
 		return out, found
 	}
 	return nil, false
-}
-
-// merge folds src into dst; objects merge by key, lists merge by index.
-func merge(dst, src any) any {
-	switch s := src.(type) {
-	case map[string]any:
-		d, ok := dst.(map[string]any)
-		if !ok {
-			return s
-		}
-		for k, v := range s {
-			d[k] = merge(d[k], v)
-		}
-		return d
-	case []any:
-		d, ok := dst.([]any)
-		if !ok || len(d) != len(s) {
-			return s
-		}
-		for i := range s {
-			d[i] = merge(d[i], s[i])
-		}
-		return d
-	case nil:
-		return dst
-	}
-	return src
 }
 
 // lookup reads a dot path; across lists it collects each element's value.
@@ -171,7 +155,10 @@ func ProjectTableFields(data any, fields []string) any {
 }
 
 func tableProjection(keys []string) func(any) any {
-	paths := fieldPaths(keys)
+	paths := make([][]string, len(keys))
+	for i, key := range keys {
+		paths[i] = strings.Split(key, ".")
+	}
 	return func(item any) any {
 		if _, ok := item.(map[string]any); !ok || len(keys) == 0 {
 			return item
@@ -184,12 +171,4 @@ func tableProjection(keys []string) func(any) any {
 		}
 		return row
 	}
-}
-
-func fieldPaths(keys []string) [][]string {
-	paths := make([][]string, len(keys))
-	for i, key := range keys {
-		paths[i] = strings.Split(key, ".")
-	}
-	return paths
 }

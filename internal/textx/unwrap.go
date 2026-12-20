@@ -10,6 +10,11 @@ import (
 // site's query parameters as a different destination.
 func Unwrap(raw string) string {
 	for range 3 {
+		// Redirects need a query or an archive path. Leave escaped paths to
+		// url.Parse; ordinary result URLs need no second parse.
+		if !strings.ContainsAny(raw, "?%") && !strings.Contains(raw, "/web/") {
+			break
+		}
 		u, err := url.Parse(raw)
 		if err != nil {
 			break

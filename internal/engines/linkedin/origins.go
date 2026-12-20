@@ -88,7 +88,10 @@ func (e Engine) Spec() c.EngineSpec {
 }
 
 func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
-	s := e.Spec()
+	return e.plan(in, e.Spec())
+}
+
+func (e Engine) plan(in c.Input, s c.EngineSpec) (c.EnginePlan, error) {
 	p := c.EnginePlan{Command: s.Name(), MaxRequests: s.MaxRequests}
 	jobMode := e.Kind == "jobs" || e.Kind == "job" || in.String("kind") == "jobs"
 	if e.Kind == "jobs" || e.Kind == "search" {
@@ -117,14 +120,7 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 		case "company":
 			if d := companyDomain(target); d != "" {
 				needsResolution = true
-				p.Targets = append(p.Targets, c.PlannedAction{
-					Kind:   c.EventHTTP,
-					Class:  c.ClassDirected,
-					Source: "directed",
-					Method: "GET",
-					Target: "https://" + d + "/",
-					Sends:  []string{"homepage request to resolve LinkedIn URL"},
-				})
+				p.AddPage("GET", "https://"+d+"/", "homepage request to resolve LinkedIn URL")
 			} else if canonical(target, "company") == "" {
 				if strings.ContainsAny(target, "/:?#@") || strings.TrimSpace(target) == "" {
 					return p, c.UsageError("invalid company slug, URL or name")
@@ -133,9 +129,8 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 			}
 		}
 	}
-	localPlanned := false
 	for _, src := range s.Sources {
-		if !in.UseSource(src) || src.ID == jobs.ID && !jobMode || jobMode && src.ID != jobs.ID {
+		if !in.UseSource(src) || (src.ID == jobs.ID) != jobMode {
 			continue
 		}
 		if (src.Index || src.ID == Wikidata.ID) && in.Bool("no-fallback", false) && !(needsResolution && src.ID == Wikidata.ID) {
@@ -144,21 +139,7 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 		if in.String("kind") == "posts" && src.ID == Wikidata.ID {
 			continue
 		}
-		if src.Index && !localPlanned {
-			p.Targets = append(p.Targets, c.PlannedAction{
-				Kind:   c.EventHTTP,
-				Class:  c.ClassLocal,
-				Source: "local",
-				Method: "GET or POST",
-				Target: "<WIRECALL_SEARCH_URL, if configured>",
-				Sends:  src.Sends,
-				Note:   "CLI only; replaces public indexes when configured",
-			})
-			localPlanned = true
-		}
-		for _, o := range src.Origins {
-			p.Targets = append(p.Targets, c.PlannedAction{Kind: c.EventHTTP, Class: c.ClassFixed, Source: src.ID, Method: "GET", Target: o, Sends: src.Sends})
-		}
+		p.AddSource(src)
 	}
 	if e.Kind == "search" && len(p.Targets) == 0 && (len(e.Index) > 0 || in.NoIndex || jobMode) {
 		return p, c.UsageError("no eligible LinkedIn search sources")
@@ -168,8 +149,9 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 
 func (e Engine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResult {
 	s := e.Spec()
-	r := c.NewResult(s.Name())
-	if _, err := e.Plan(in); err != nil {
+	p, err := e.plan(in, s)
+	r := c.NewResult(p.Command)
+	if err != nil {
 		r.Fail(err)
 		return r
 	}

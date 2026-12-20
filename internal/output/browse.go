@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -29,12 +30,10 @@ func BrowseItemsFrom(providers []contracts.ProviderSpec) []BrowseItem {
 	var items []BrowseItem
 	for _, p := range providers {
 		for _, op := range p.Operations {
-			tags := append(append([]string(nil), p.Tags...), op.Tags...)
-			tags = append(tags, op.Aliases...)
 			items = append(items, BrowseItem{
 				Row:          RowFor(p, op),
 				ProviderName: p.Name,
-				Tags:         tags,
+				Tags:         slices.Concat(p.Tags, op.Tags, op.Aliases),
 				URL:          op.Origin + op.Path,
 				Auth:         strings.TrimSpace(p.Auth.Type + " " + p.Auth.EnvVar),
 				CLI:          ExampleCommand(op),
@@ -63,14 +62,10 @@ func Browse(in *os.File, out io.Writer, items []BrowseItem, color bool) (selecte
 		sizeFd = f.Fd()
 	}
 
-	restored := false
-	cleanup := func() {
-		if !restored {
-			restored = true
-			io.WriteString(out, "\x1b[?25h\x1b[?1049l")
-			restore()
-		}
-	}
+	cleanup := sync.OnceFunc(func() {
+		io.WriteString(out, "\x1b[?25h\x1b[?1049l")
+		restore()
+	})
 	defer cleanup()
 	io.WriteString(out, "\x1b[?1049h\x1b[?25l")
 
@@ -157,76 +152,41 @@ func browseStatic(out io.Writer, items []BrowseItem) error {
 	return ew.err
 }
 
-type keyKind int
-
+// Navigation keys are negative so they can't collide with typed runes.
+// Unknown or incomplete terminal sequences map to NUL and are ignored.
 const (
-	keyRune keyKind = iota
-	keyUp
+	keyUp rune = -1 - iota
 	keyDown
 	keyPageUp
 	keyPageDown
 	keyHome
 	keyEnd
-	keyEnter
-	keyEsc
-	keyBackspace
-	keyTab
-	keyCtrlC
-	keyCtrlU
-	keyUnknown
 )
 
-type key struct {
-	kind keyKind
-	r    rune
-}
-
-var csiKeys = map[string]keyKind{
+var csiKeys = map[string]rune{
 	"A": keyUp, "B": keyDown, "5~": keyPageUp, "6~": keyPageDown,
 	"H": keyHome, "1~": keyHome, "7~": keyHome,
 	"F": keyEnd, "4~": keyEnd, "8~": keyEnd,
 }
 
-var ctrlKeys = map[byte]keyKind{
-	'\r': keyEnter, '\n': keyEnter, 0x7f: keyBackspace, 0x08: keyBackspace,
-	'\t': keyTab, 0x03: keyCtrlC, 0x15: keyCtrlU, 0x0e: keyDown, 0x10: keyUp,
-}
-
 // parseKeys decodes one read from a raw terminal. A lone ESC is the Esc key;
 // ESC followed by [ or O starts an arrow or navigation sequence.
-func parseKeys(b []byte) []key {
-	var keys []key
+func parseKeys(b []byte) []rune {
+	var keys []rune
 	for len(b) > 0 {
-		c := b[0]
-		if c == 0x1b {
-			if len(b) == 1 || (b[1] != '[' && b[1] != 'O') {
-				keys, b = append(keys, key{kind: keyEsc}), b[1:]
-				continue
-			}
+		if len(b) > 1 && b[0] == 0x1b && (b[1] == '[' || b[1] == 'O') {
 			end := 2
 			for end < len(b) && (b[end] < 0x40 || b[end] > 0x7e) {
 				end++
 			}
-			if end >= len(b) {
-				return append(keys, key{kind: keyUnknown})
+			if end == len(b) {
+				return append(keys, 0)
 			}
-			k, ok := csiKeys[string(b[2:end+1])]
-			if !ok {
-				k = keyUnknown
-			}
-			keys, b = append(keys, key{kind: k}), b[end+1:]
-			continue
-		}
-		if k, ok := ctrlKeys[c]; ok {
-			keys, b = append(keys, key{kind: k}), b[1:]
-			continue
-		}
-		if c < 0x20 {
-			keys, b = append(keys, key{kind: keyUnknown}), b[1:]
+			keys, b = append(keys, csiKeys[string(b[2:end+1])]), b[end+1:]
 			continue
 		}
 		r, size := utf8.DecodeRune(b)
-		keys, b = append(keys, key{kind: keyRune, r: r}), b[size:]
+		keys, b = append(keys, r), b[size:]
 	}
 	return keys
 }
@@ -260,19 +220,16 @@ func newBrowser(items []BrowseItem, color bool) *browser {
 func (b *browser) refresh() {
 	terms := strings.Fields(strings.ToLower(string(b.filter)))
 	b.visible = b.visible[:0]
-next:
 	for i, it := range b.items {
 		if b.noKey && it.Row.Required {
 			continue
 		}
-		for _, t := range terms {
-			if !strings.Contains(b.hay[i], t) {
-				continue next
-			}
+		if slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(b.hay[i], term) }) {
+			continue
 		}
 		b.visible = append(b.visible, i)
 	}
-	b.cursor = max(0, min(b.cursor, len(b.visible)-1))
+	b.move(0)
 }
 
 func (b *browser) move(d int) {
@@ -281,68 +238,51 @@ func (b *browser) move(d int) {
 
 // handle applies one key. It returns done when the browser should exit, with
 // the selected command or "" for a cancel.
-func (b *browser) handle(k key) (done bool, selected string) {
-	switch k.kind {
-	case keyCtrlC:
+func (b *browser) handle(k rune) (done bool, selected string) {
+	if b.typing && unicode.IsPrint(k) {
+		b.filter = append(b.filter, k)
+		b.refresh()
+		return false, ""
+	}
+	switch k {
+	case '\x03', 'q': // Ctrl-C
 		return true, ""
-	case keyEnter:
-		if len(b.visible) == 0 {
-			return false, ""
+	case '\r', '\n':
+		if len(b.visible) != 0 {
+			return true, b.items[b.visible[b.cursor]].CLI
 		}
-		return true, b.items[b.visible[b.cursor]].CLI
-	case keyUp:
+	case keyUp, '\x10', 'k': // Ctrl-P
 		b.move(-1)
-	case keyDown:
+	case keyDown, '\x0e', 'j': // Ctrl-N
 		b.move(1)
 	case keyPageUp:
 		b.move(-10)
 	case keyPageDown:
 		b.move(10)
-	case keyHome:
+	case keyHome, 'g':
 		b.cursor = 0
-	case keyEnd:
+	case keyEnd, 'G':
 		b.move(len(b.visible))
-	case keyBackspace:
+	case '\x7f', '\b':
 		if n := len(b.filter); n > 0 {
 			b.filter = b.filter[:n-1]
 			b.refresh()
 		}
-	case keyCtrlU:
+	case '\x15': // Ctrl-U
 		b.filter = b.filter[:0]
 		b.refresh()
-	case keyTab:
-		b.typing = false
-	case keyEsc:
-		if b.typing {
-			b.typing = false
-			return false, ""
-		}
-		return true, ""
-	case keyRune:
-		if b.typing {
-			if unicode.IsPrint(k.r) {
-				b.filter = append(b.filter, k.r)
-				b.refresh()
-			}
-			return false, ""
-		}
-		switch k.r {
-		case 'q':
+	case '\x1b':
+		if !b.typing {
 			return true, ""
-		case '/':
-			b.typing = true
-		case 'j':
-			b.move(1)
-		case 'k':
-			b.move(-1)
-		case 'g':
-			b.cursor = 0
-		case 'G':
-			b.move(len(b.visible))
-		case 'K':
-			b.noKey = !b.noKey
-			b.refresh()
 		}
+		b.typing = false
+	case '\t':
+		b.typing = false
+	case '/':
+		b.typing = true
+	case 'K':
+		b.noKey = !b.noKey
+		b.refresh()
 	}
 	return false, ""
 }
@@ -368,7 +308,7 @@ func wrap(s string, width int) []string {
 	width = max(width, 8)
 	var lines []string
 	cur := ""
-	for _, word := range strings.Fields(s) {
+	for word := range strings.FieldsSeq(s) {
 		for utf8.RuneCountInString(word) > width {
 			if cur != "" {
 				lines, cur = append(lines, cur), ""
@@ -427,12 +367,8 @@ func (b *browser) render(width, height int) []string {
 	}
 	detail := b.detail(paneW)
 
-	if b.cursor < b.offset {
-		b.offset = b.cursor
-	}
-	if b.cursor >= b.offset+listH {
-		b.offset = b.cursor - listH + 1
-	}
+	// Move the viewport only far enough to keep the cursor in view.
+	b.offset = max(b.cursor-listH+1, min(b.offset, b.cursor))
 	list := make([]string, listH)
 	for row := range listH {
 		i := b.offset + row
@@ -501,11 +437,8 @@ func (b *browser) detail(width int) []string {
 	field("Endpoint", strings.TrimSpace(r.Method+" "+it.URL))
 	field("Auth", it.Auth)
 	out = append(out, "", paint(b.color, sgrDim, "Run"))
-	cli := []rune(it.CLI)
-	for len(cli) > 0 {
-		n := min(len(cli), max(8, width-2))
-		out = append(out, "  "+paint(b.color, sgrCyan, string(cli[:n])))
-		cli = cli[n:]
+	for line := range slices.Chunk([]rune(it.CLI), max(8, width-2)) {
+		out = append(out, "  "+paint(b.color, sgrCyan, string(line)))
 	}
 	return out
 }

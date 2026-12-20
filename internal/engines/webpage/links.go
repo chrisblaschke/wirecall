@@ -1,6 +1,7 @@
 package webpage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -18,7 +19,10 @@ func pageLinks(doc *htmlx.Node, base string) []contracts.PageLink {
 	}
 	return out
 }
-func linkDocument(r *contracts.HTTPResponse) (*htmlx.Node, error) {
+func linkDocument(r *contracts.HTTPResponse, err error) (*htmlx.Node, error) {
+	if err != nil {
+		return nil, err
+	}
 	doc := htmlx.Parse(r.Body, r.Get("Content-Type"))
 	root := pageBody(doc)
 	if jsShell(root, root.Text(), doc.First("script") != nil) {
@@ -30,12 +34,7 @@ func linkDocument(r *contracts.HTTPResponse) (*htmlx.Node, error) {
 func links(ctx context.Context, in contracts.Input, env contracts.Env, raw string, res *contracts.EngineResult) {
 	req := request(in, raw, false)
 	r, err := fetch(ctx, env.Net, req)
-	if err != nil {
-		report(res, req, err, 0)
-		res.Fail(err)
-		return
-	}
-	doc, err := linkDocument(r)
+	doc, err := linkDocument(r, err)
 	if err != nil {
 		report(res, req, err, 0)
 		res.Fail(err)
@@ -46,10 +45,7 @@ func links(ctx context.Context, in contracts.Input, env contracts.Env, raw strin
 	if limit <= 0 {
 		limit = 100
 	}
-	base := r.FinalURL
-	if base == "" {
-		base = raw
-	}
+	base := cmp.Or(r.FinalURL, raw)
 	for _, l := range pageLinks(doc, base) {
 		if l.Internal && in.Bool("external", false) || !l.Internal && in.Bool("internal", false) {
 			continue

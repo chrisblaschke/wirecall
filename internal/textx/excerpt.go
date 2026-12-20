@@ -1,9 +1,8 @@
 package textx
 
 import (
-	"cmp"
 	"math"
-	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -117,7 +116,7 @@ func Excerpt(body, query string, budget int) string {
 			p.score += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*relative))
 		}
 	}
-	slices.SortStableFunc(chunks, func(a, b passage) int { return cmp.Compare(b.score, a.score) })
+	sort.SliceStable(chunks, func(i, j int) bool { return chunks[i].score > chunks[j].score })
 	var out strings.Builder
 	for _, p := range chunks {
 		if budget <= 0 || out.Len() > 0 && p.score == 0 {

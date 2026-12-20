@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -112,25 +114,20 @@ func (s EngineSpec) Validate() error {
 // multi-tenant wildcard "https://*.suffix" whose suffix has at least two labels.
 func ValidFixedOrigin(o string) bool {
 	host, ok := strings.CutPrefix(o, "https://")
-	if !ok || host == "" || strings.ContainsAny(host, "/:@?#[] ") || host != strings.ToLower(host) {
-		return false
-	}
-	if rest, wild := strings.CutPrefix(host, "*."); wild {
-		host = rest
-		if strings.Count(host, ".") < 1 {
+	host = strings.TrimPrefix(host, "*.")
+	return ok && strings.Contains(host, ".") && host == strings.ToLower(host) && ValidHostname(host)
+}
+
+// ValidHostname checks the ASCII label grammar shared by fixed origins,
+// provider manifests and catalog plans. Each applies its own port and scope rules.
+func ValidHostname(host string) bool {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' || strings.Trim(label, alphabet) != "" {
 			return false
 		}
 	}
-	labels := strings.Split(host, ".")
-	if len(labels) < 2 {
-		return false
-	}
-	for _, l := range labels {
-		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' || strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
-			return false
-		}
-	}
-	return true
+	return host != ""
 }
 
 // ArgKind fixes how the CLI parses an argument and how it arrives in
@@ -356,6 +353,32 @@ func (e Env) Time() time.Time {
 	return time.Now()
 }
 
+// Parallel runs fn once per index with at most limit workers. Callers
+// write to independent result slots, then combine them in input order.
+// The next free worker takes the next index even if an earlier one stalls.
+func Parallel(n, limit int, fn func(int)) {
+	if n <= 1 || limit <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	var next atomic.Int64
+	for range min(n, limit) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // WebSearcher fans a query out to web search engines (or the configured
 // WIRECALL_SEARCH_URL backend) and returns fused, deduplicated hits.
 // Implemented over Net by internal/engines/websearch.
@@ -378,12 +401,14 @@ func (sr SearchReport) Record(r *EngineResult) {
 	if r == nil {
 		return
 	}
-	for _, s := range sr.Sources {
-		r.Source(s)
-	}
-	for _, w := range sr.Warnings {
-		r.Warn(w, true)
-	}
+	r.Sources = append(r.Sources, sr.Sources...)
+	r.Warnings = append(r.Warnings, sr.Warnings...)
+	r.Partial = r.Partial || len(sr.Warnings) > 0
+}
+
+// IndexName normalizes either a source ID ("index.ddg") or an engine name.
+func IndexName(id string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "index.")
 }
 
 // SearchQuery is one web search. Engines empty means the default set.

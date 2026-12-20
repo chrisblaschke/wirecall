@@ -16,29 +16,19 @@ func RowFor(p contracts.ProviderSpec, op contracts.OperationSpec) SearchRow {
 	return SearchRow{op.ID, p.ID, op.Name, op.Summary, cmp.Or(op.Category, p.Category), op.Method, p.Auth.Required()}
 }
 
-// InputTemplate returns a starting JSON input: example, then default, then
-// first enum value, then a typed placeholder. Sensitive values are always
-// placeholders so the template never carries a secret.
-func InputTemplate(op contracts.OperationSpec) map[string]any {
-	t := make(map[string]any, len(op.Params))
-	for _, p := range op.Params {
-		switch {
-		case p.Sensitive:
-			t[p.Name] = "<" + p.Name + ">"
-		case p.Example != nil:
-			t[p.Name] = p.Example
-		case p.Default != nil:
-			t[p.Name] = p.Default
-		case len(p.Enum) > 0:
-			t[p.Name] = p.Enum[0]
-		default:
-			t[p.Name] = placeholder(p)
-		}
-	}
-	return t
-}
-
+// Prefer an example, then a default, then the first enum value or a typed
+// placeholder. Never include a sensitive value in a suggested command.
 func placeholder(p contracts.ParamSpec) any {
+	switch {
+	case p.Sensitive:
+		return "<" + p.Name + ">"
+	case p.Example != nil:
+		return p.Example
+	case p.Default != nil:
+		return p.Default
+	case len(p.Enum) > 0:
+		return p.Enum[0]
+	}
 	switch p.Type {
 	case "integer", "number":
 		return 0
@@ -64,11 +54,10 @@ func ExampleCommand(op contracts.OperationSpec) string {
 	if len(op.Examples) > 0 && len(op.Examples[0].Args) > 0 {
 		args = op.Examples[0].Args
 	} else {
-		tmpl := InputTemplate(op)
 		args = make(map[string]any)
 		for _, p := range op.Params {
 			if p.Required {
-				args[p.Name] = tmpl[p.Name]
+				args[p.Name] = placeholder(p)
 			}
 		}
 	}

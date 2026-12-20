@@ -1,6 +1,7 @@
 package company
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -114,11 +115,7 @@ func linkAssetRel(rel string) bool {
 func (s *signals) headers(hdrs map[string][]string, target string) {
 	loadRules()
 	for name, vals := range hdrs {
-		candidates := headerRules[strings.ToLower(name)]
-		if len(candidates) == 0 || len(vals) == 0 {
-			continue
-		}
-		for _, hr := range candidates {
+		for _, hr := range headerRules[strings.ToLower(name)] {
 			for _, v := range vals {
 				if hr.pattern == "*" || strings.Contains(strings.ToLower(v), hr.pattern) {
 					s.add(hr.rule, evidence("header", hr.Value, "directed", target, c.MethodPattern))
@@ -146,10 +143,8 @@ func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string)
 			for _, a := range n.Attrs {
 				switch a.Key {
 				case "id":
-					if matched := domIDRules[strings.ToLower(a.Val)]; len(matched) > 0 {
-						for _, r := range matched {
-							s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
-						}
+					for _, r := range domIDRules[strings.ToLower(a.Val)] {
+						s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
 					}
 				case "src":
 					srcAttr = a.Val
@@ -162,10 +157,8 @@ func (s *signals) page(doc *htmlx.Node, hdrs map[string][]string, target string)
 				case "content":
 					metaContent = a.Val
 				}
-				if matched := domAttrRules[a.Key]; len(matched) > 0 {
-					for _, r := range matched {
-						s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
-					}
+				for _, r := range domAttrRules[a.Key] {
+					s.add(r, evidence("dom", r.Value, "directed", target, c.MethodHTML))
 				}
 				for _, pr := range domAttrPrefix {
 					if strings.HasPrefix(a.Key, pr.prefix) {
@@ -240,13 +233,7 @@ func mail(ctx context.Context, env c.Env, domain string) mailInfo {
 	loadRules()
 	var info mailInfo
 	queries := mailQueries(domain)
-	ans := make([]c.DNSAnswer, len(queries))
-	errs := make([]error, len(queries))
-	var wg sync.WaitGroup
-	for i, q := range queries {
-		wg.Go(func() { ans[i], errs[i] = env.Net.Resolve(ctx, q) })
-	}
-	wg.Wait()
+	ans, errs := c.ResolveAll(ctx, env.Net, queries)
 	for i, a := range ans {
 		if errs[i] != nil {
 			info.errors = append(info.errors, errs[i])
@@ -258,9 +245,7 @@ func mail(ctx context.Context, env c.Env, domain string) mailInfo {
 				if !suffix(host, rule.Value) {
 					continue
 				}
-				if info.provider == "" {
-					info.provider = rule.Name
-				}
+				info.provider = cmp.Or(info.provider, rule.Name)
 				ev := evidence("mail_provider", rule.Name, "directed", queries[i].Name, c.MethodDNS)
 				info.signals.add(rule, ev)
 				info.evidence = append(info.evidence, ev)
@@ -287,6 +272,22 @@ func mail(ctx context.Context, env c.Env, domain string) mailInfo {
 	return info
 }
 
+type pageResult struct {
+	resp *c.HTTPResponse
+	err  error
+}
+
+// fetchPages keeps the declared page order for evidence and warnings.
+func fetchPages(ctx context.Context, env c.Env, urls []string) []pageResult {
+	pages := make([]pageResult, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls { // at most four same-site pages
+		wg.Go(func() { pages[i].resp, pages[i].err = get(ctx, env, "directed", u) })
+	}
+	wg.Wait()
+	return pages
+}
+
 func tech(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	u := companyURL(in.String("url"))
 	var info mailInfo
@@ -311,31 +312,19 @@ func tech(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			seen[v.String()] = true
 			links = append(links, v.String())
 		}
-		responses := make([]*c.HTTPResponse, len(links))
-		errs := make([]error, len(links))
-		slots := make(chan struct{}, 4)
-		for i, l := range links {
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				responses[i], errs[i] = get(ctx, env, "directed", l)
-			})
-		}
-		wg.Wait()
-		for i, p := range responses {
-			if errs[i] != nil {
-				r.Warn(errs[i].Error(), true)
+		for _, page := range fetchPages(ctx, env, links) {
+			if page.err != nil {
+				r.Warn(page.err.Error(), true)
 				continue
 			}
+			p := page.resp
 			found.page(htmlx.Parse(p.Body, p.Get("Content-Type")), p.Header, p.FinalURL)
 		}
 	} else {
-		wg.Wait()
 		r.Warn(err.Error(), true)
 	}
-	for _, e := range info.errors {
-		r.Warn(e.Error(), true)
-	}
+	wg.Wait()
+	r.WarnErrors(info.errors...)
 	if err != nil && len(info.signals) == 0 {
 		r.Fail(err)
 	}

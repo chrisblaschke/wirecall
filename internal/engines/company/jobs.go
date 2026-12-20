@@ -27,10 +27,16 @@ var validSlug = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
 
 func slug(raw string) string {
 	if u := companyURL(raw); u != nil {
-		raw, _, _ = strings.Cut(strings.TrimPrefix(u.Host, "www."), ".")
+		return hostSlug(u.Host)
 	}
 	return slugPart.ReplaceAllString(strings.ToLower(raw), "")
 }
+
+func hostSlug(host string) string {
+	label, _, _ := strings.Cut(strings.TrimPrefix(host, "www."), ".")
+	return label // companyURL has already validated and lowercased the host
+}
+
 func careerBoards(ctx context.Context, env c.Env, u *url.URL) map[string]string {
 	found := map[string]string{}
 	if u == nil {
@@ -187,9 +193,8 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	ok := false
 	contains := func(s, q string) bool { return strings.Contains(strings.ToLower(s), strings.ToLower(q)) }
 	for _, b := range batches {
-		status := c.SourceStatus{ID: b.id, Status: c.SourceOK, Items: len(b.items)}
+		status := c.NewSourceStatus(b.id, len(b.items), b.err)
 		if b.err != nil {
-			status.Reason = b.err.Error()
 			if ats == "auto" && b.id != "linkedin" && b.id != "hn" && c.ErrorFrom(b.err).Code == c.CodeNotFound {
 				status.Status = c.SourceSkipped
 			} else {
@@ -199,9 +204,6 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			}
 		} else {
 			ok = true
-			if len(b.items) == 0 {
-				status.Status = c.SourceEmpty
-			}
 		}
 		r.Source(status)
 		for _, j := range b.items {
@@ -263,6 +265,9 @@ func list(m posting, path string) []posting {
 }
 func number(m posting, path string) float64 { v, _ := value(m, path).(float64); return v }
 
+var employmentSep = strings.NewReplacer(" ", "", "-", "")
+var employmentTypes = map[string]string{"fulltime": "full", "parttime": "part", "internship": "intern", "temporary": "temp"}
+
 func parseJobs(id, target string, body []byte) ([]c.Job, error) {
 	var items []posting
 	var board string
@@ -306,6 +311,7 @@ func parseJobs(id, target string, body []byte) ([]c.Job, error) {
 			}
 		}
 	}
+	method := cmp.Or(map[string]string{"linkedin": c.MethodHTML, "workday": c.MethodJSONLD}[id], c.MethodAPI)
 	var out []c.Job
 	for _, p := range items {
 		j := c.Job{
@@ -328,9 +334,7 @@ func parseJobs(id, target string, body []byte) ([]c.Job, error) {
 		if j.URL == "" && id == "workday" {
 			j.URL = target
 		}
-		if j.ID == "" {
-			j.ID = j.URL
-		}
+		j.ID = cmp.Or(j.ID, j.URL)
 		if t := number(p, "createdAt"); t > 0 {
 			j.PostedAt = time.UnixMilli(int64(t)).UTC().Format(time.RFC3339)
 		}
@@ -339,16 +343,8 @@ func parseJobs(id, target string, body []byte) ([]c.Job, error) {
 				j.Department = str(deps[0], "name")
 			}
 		}
-		switch strings.ToLower(strings.NewReplacer(" ", "", "-", "").Replace(j.Employment)) {
-		case "fulltime":
-			j.Employment = "full"
-		case "parttime":
-			j.Employment = "part"
-		case "internship":
-			j.Employment = "intern"
-		case "temporary":
-			j.Employment = "temp"
-		}
+		kind := strings.ToLower(employmentSep.Replace(j.Employment))
+		j.Employment = cmp.Or(employmentTypes[kind], j.Employment)
 		if p["isRemote"] == true || p["remote"] == true {
 			j.Workplace = "remote"
 		}
@@ -368,13 +364,6 @@ func parseJobs(id, target string, body []byte) ([]c.Job, error) {
 			continue
 		}
 		salary(p, &j)
-		method := c.MethodAPI
-		if id == "linkedin" {
-			method = c.MethodHTML
-		}
-		if id == "workday" {
-			method = c.MethodJSONLD
-		}
 		j.Evidence = []c.Evidence{evidence("title", j.Title, id, target, method), evidence("url", j.URL, id, target, method)}
 		for _, field := range []struct{ k, v string }{{"id", j.ID}, {"location", j.Location}, {"company", j.Company}, {"workplace", j.Workplace}, {"department", j.Department}, {"employment", j.Employment}, {"posted_at", j.PostedAt}, {"apply_url", j.ApplyURL}, {"currency", j.Currency}, {"salary_unit", j.SalaryUnit}} {
 			if field.v != "" {

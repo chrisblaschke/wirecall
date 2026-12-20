@@ -1,6 +1,7 @@
 package email
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"net/mail"
 	"slices"
 	"strings"
-	"sync"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/textx"
@@ -70,8 +70,8 @@ func evidence(v *c.EmailCheck, field string, value any, source, u, method string
 }
 
 type routing struct {
-	dns        [3]c.DNSAnswer
-	errs       [5]error
+	dns        []c.DNSAnswer
+	errs       []error
 	noMailHost bool
 	smtp       map[string]*c.SMTPResult
 	err        error
@@ -83,23 +83,16 @@ func (a *routing) nullMX() bool {
 	return len(mx) == 1 && mx[0].Pref == 0 && strings.TrimSuffix(mx[0].Host, ".") == ""
 }
 func (a *routing) lookup(ctx context.Context, net c.Net, in c.Input, d string) {
-	var wg sync.WaitGroup
-	for i, q := range queries(d) {
-		wg.Go(func() { a.dns[i], a.errs[i] = net.Resolve(ctx, q) })
-	}
-	wg.Wait()
+	a.dns, a.errs = c.ResolveAll(ctx, net, queries(d))
 	if a.nullMX() || a.errs[0] != nil {
 		return
 	}
 	// RFC 5321 implicit MX: no MX alone does not mean no mail. A DNS
 	// timeout is not a negative answer for either address family.
 	if len(a.dns[0].MX) == 0 {
-		var addresses [2]c.DNSAnswer
-		for i, q := range implicitMXQueries(d) {
-			wg.Go(func() { addresses[i], a.errs[3+i] = net.Resolve(ctx, q) })
-		}
-		wg.Wait()
-		a.noMailHost = a.errs[3] == nil && a.errs[4] == nil && len(addresses[0].Records) == 0 && len(addresses[1].Records) == 0
+		addresses, errs := c.ResolveAll(ctx, net, implicitMXQueries(d))
+		a.errs = append(a.errs, errs...)
+		a.noMailHost = errs[0] == nil && errs[1] == nil && len(addresses[0].Records) == 0 && len(addresses[1].Records) == 0
 	}
 	if in.Bool("no-smtp", false) || a.noMailHost {
 		return
@@ -128,10 +121,7 @@ func (a *routing) lookup(ctx context.Context, net c.Net, in c.Input, d string) {
 
 func (a *routing) classify(v *c.EmailCheck, in c.Input) {
 	for i, m := range a.dns[0].MX {
-		host := strings.TrimSuffix(m.Host, ".")
-		if host == "" {
-			host = "."
-		}
+		host := cmp.Or(strings.TrimSuffix(m.Host, "."), ".")
 		v.MX = append(v.MX, host)
 		evidence(v, fmt.Sprintf("mx[%d]", i), host, "directed", v.Domain, c.MethodDNS)
 	}
@@ -139,15 +129,14 @@ func (a *routing) classify(v *c.EmailCheck, in c.Input) {
 	if v.MailProvider != "" {
 		evidence(v, "mail_provider", v.MailProvider, "directed", v.Domain, c.MethodDNS)
 	}
-	for i, field := range []string{"spf", "dmarc"} {
+	for i, policy := range []struct {
+		field string
+		dst   *string
+	}{{"spf", &v.SPF}, {"dmarc", &v.DMARC}} {
 		for _, record := range a.dns[i+1].Records {
-			if strings.HasPrefix(strings.ToLower(record), "v="+field+"1") {
-				if i == 0 {
-					v.SPF = record
-				} else {
-					v.DMARC = record
-				}
-				evidence(v, field, record, "directed", queries(v.Domain)[i+1].Name, c.MethodDNS)
+			if strings.HasPrefix(strings.ToLower(record), "v="+policy.field+"1") {
+				*policy.dst = record
+				evidence(v, policy.field, record, "directed", queries(v.Domain)[i+1].Name, c.MethodDNS)
 				break
 			}
 		}
@@ -230,8 +219,7 @@ func verify(ctx context.Context, in c.Input, env c.Env, addresses []string, know
 	out := make([]c.EmailCheck, len(addresses))
 	routes := map[string]*routing{}
 	var domains []string
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, 6)
+	var tasks []func()
 	errors := make([][2]error, len(out))
 	for i, address := range addresses {
 		v := &out[i]
@@ -273,47 +261,28 @@ func verify(ctx context.Context, in c.Input, env c.Env, addresses []string, know
 			if known, ok := knownPGP[v.Email]; ok {
 				v.PGPKey = known
 			} else {
-				wg.Go(func() {
-					slots <- struct{}{}
-					defer func() { <-slots }()
-					v.PGPKey, errors[i][0] = checkProof(ctx, env.Net, key, v.Email)
-				})
+				tasks = append(tasks, func() { v.PGPKey, errors[i][0] = checkProof(ctx, env.Net, key, v.Email) })
 			}
 		}
 		if in.UseSource(avatar) && !in.Bool("no-gravatar", false) {
-			wg.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				v.Gravatar, errors[i][1] = checkProof(ctx, env.Net, avatar, v.Email)
-			})
+			tasks = append(tasks, func() { v.Gravatar, errors[i][1] = checkProof(ctx, env.Net, avatar, v.Email) })
 		}
 	}
 	for _, d := range domains {
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			routes[d].lookup(ctx, env.Net, in, d)
-		})
+		tasks = append(tasks, func() { routes[d].lookup(ctx, env.Net, in, d) })
 	}
-	wg.Wait()
+	c.Parallel(len(tasks), 6, func(i int) { tasks[i]() })
 	for _, d := range domains {
 		route := routes[d]
-		for _, err := range append(route.errs[:], route.err) {
-			if err != nil {
-				r.Warn(err.Error(), true)
-			}
-		}
+		r.WarnErrors(route.errs...)
+		r.WarnErrors(route.err)
 	}
 	for i := range out {
 		v := &out[i]
 		if !v.SyntaxValid {
 			continue
 		}
-		for _, err := range errors[i] {
-			if err != nil {
-				r.Warn(err.Error(), true)
-			}
-		}
+		r.WarnErrors(errors[i][:]...)
 		if v.PGPKey {
 			evidence(v, "pgp_key", true, key.ID, proofURL(key, v.Email), c.MethodAPI)
 		}

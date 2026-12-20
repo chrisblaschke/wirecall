@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/textx"
@@ -23,10 +22,11 @@ func dnsQueries(in c.Input) ([]c.DNSQuery, error) {
 		q = append(q, c.DNSQuery{Name: host, Type: kind})
 	}
 	q = append(q, c.DNSQuery{Name: "_dmarc." + host, Type: "TXT"})
-	if len(in.List("dkim-selectors")) > 10 {
+	selectors := in.List("dkim-selectors")
+	if len(selectors) > 10 {
 		return nil, c.UsageError("at most ten DKIM selectors")
 	}
-	for _, s := range in.List("dkim-selectors") {
+	for _, s := range selectors {
 		if !selector.MatchString(s) {
 			return nil, c.UsageError("invalid DKIM selector")
 		}
@@ -58,13 +58,7 @@ func dns(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			d.NotChecked = append(d.NotChecked, t+": not checked (use --doh)")
 		}
 	}
-	answers := make([]c.DNSAnswer, len(queries))
-	errs := make([]error, len(queries))
-	var wg sync.WaitGroup
-	for i, q := range queries {
-		wg.Go(func() { answers[i], errs[i] = env.Net.Resolve(ctx, q) })
-	}
-	wg.Wait()
+	answers, errs := c.ResolveAll(ctx, env.Net, queries)
 	failures := 0
 	var spfChecked, dmarcChecked bool
 	for i, q := range queries {

@@ -2,7 +2,9 @@ package contracts
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // Environment variable names a manifest may reference. internal/config is the
@@ -70,6 +72,15 @@ func (p ProviderSpec) Validate() error {
 		}
 	}
 	return nil
+}
+
+// PathPlaceholder matches the parameter names used in provider paths.
+var PathPlaceholder = regexp.MustCompile(`\{([A-Za-z0-9_.-]+)\}`)
+
+// ValidHeaderName accepts only nonempty HTTP field-name tokens.
+func ValidHeaderName(s string) bool {
+	const token = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+.^_\x60|~-"
+	return s != "" && strings.Trim(s, token) == ""
 }
 
 // ReadMethod reports whether a catalog operation may use method.

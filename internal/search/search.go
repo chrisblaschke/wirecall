@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 // Query filters are conjunctive. Every catalog operation is free and
@@ -30,26 +31,14 @@ type Result struct {
 	NoKey         bool                    `json:"no_key"`
 }
 
-func (q Query) allows(d *document) bool {
-	if q.NoKeyOnly && !d.noKey {
+func (q *Query) allows(d *document) bool {
+	switch {
+	case q.NoKeyOnly && !d.noKey,
+		q.Provider != "" && !strings.EqualFold(q.Provider, d.op.ProviderID),
+		q.Category != "" && !strings.EqualFold(q.Category, d.category):
 		return false
 	}
-	if q.Provider != "" && !strings.EqualFold(q.Provider, d.op.ProviderID) {
-		return false
-	}
-	if q.Category != "" && !strings.EqualFold(q.Category, d.category) {
-		return false
-	}
-	return q.Tag == "" || containsFold(d.tags, q.Tag)
-}
-
-func containsFold(values []string, want string) bool {
-	for _, value := range values {
-		if strings.EqualFold(value, want) {
-			return true
-		}
-	}
-	return false
+	return q.Tag == "" || textx.ContainsFold(d.tags, q.Tag)
 }
 
 type match struct {
@@ -140,7 +129,7 @@ func (idx *Index) Search(q Query) []Result {
 			m.score += 100
 			m.fields |= 1
 			m.reasons |= exactID
-		} else if containsFold(d.op.Aliases, text) {
+		} else if textx.ContainsFold(d.op.Aliases, text) {
 			m.score += 75
 			m.fields |= 2
 			m.reasons |= exactAlias
@@ -154,9 +143,9 @@ func (idx *Index) Search(q Query) []Result {
 		return cmp.Or(cmp.Compare(scores[j].score, scores[i].score), cmp.Compare(i, j))
 	})
 	hits = hits[:min(limit, len(hits))]
-	out := make([]Result, 0, len(hits))
-	for _, i := range hits {
-		out = append(out, scores[i].result(&idx.docs[i]))
+	out := make([]Result, len(hits))
+	for pos, i := range hits {
+		out[pos] = scores[i].result(&idx.docs[i])
 	}
 	return out
 }

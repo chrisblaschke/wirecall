@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,19 +17,17 @@ import (
 	"github.com/chrisblaschke/wirecall/internal/search"
 )
 
-var loadCatalog = sync.OnceValues(func() (*catalog.Catalog, error) {
-	return catalog.LoadFS(connectors.FS)
-})
-
-// EmbeddedCatalog validates the compiled-in manifests on first use. A broken
-// build must fail before publishing a spec or opening a transport session.
-func EmbeddedCatalog() *catalog.Catalog {
-	cat, err := loadCatalog()
+var loadCatalog = sync.OnceValue(func() *catalog.Catalog {
+	cat, err := catalog.LoadFS(connectors.FS)
 	if err != nil {
 		panic(err)
 	}
 	return cat
-}
+})
+
+// EmbeddedCatalog validates the compiled-in manifests on first use. A broken
+// build must fail before publishing a spec or opening a transport session.
+func EmbeddedCatalog() *catalog.Catalog { return loadCatalog() }
 
 var searchIndex = sync.OnceValue(func() *search.Index {
 	return search.NewIndex(EmbeddedCatalog())
@@ -210,9 +209,7 @@ func runPages(ctx context.Context, net c.Net, r *c.EngineResult, b *plan.BuiltPl
 		if values := b.QueryParams[pg.ParamName]; len(values) > 0 {
 			pos, _ = strconv.Atoi(values[0])
 		}
-		if path == "" {
-			path = pg.ItemsPath
-		}
+		path = cmp.Or(path, pg.ItemsPath)
 	}
 	for range b.Public.PageLimit {
 		resp, err := net.Fetch(ctx, req)

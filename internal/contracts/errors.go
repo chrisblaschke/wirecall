@@ -63,12 +63,10 @@ func ErrorFrom(err error) *ErrorDetail {
 	if err == nil {
 		return nil
 	}
-	var d *ErrorDetail
-	if errors.As(err, &d) {
+	if d, ok := errors.AsType[*ErrorDetail](err); ok {
 		return d
 	}
-	var n *NetError
-	if errors.As(err, &n) {
+	if n, ok := errors.AsType[*NetError](err); ok {
 		return n.Detail()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

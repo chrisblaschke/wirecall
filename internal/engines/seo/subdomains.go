@@ -1,13 +1,15 @@
 package seo
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
@@ -16,29 +18,14 @@ import (
 
 const subdomainSourceTimeout = 15 * time.Second
 
-func subdomainHost(in c.Input) (string, error) {
+func subdomainInputs(in c.Input) (string, []c.SourceSpec, error) {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(in.String("domain"))), ".")
 	host = strings.TrimPrefix(host, "*.")
 	if !c.ValidFixedOrigin("https://"+host) || strings.HasPrefix(host, "*.") {
-		return "", c.UsageError("expected a domain")
+		return "", nil, c.UsageError("expected a domain")
 	}
 	if textx.IsPublicSuffix(strings.TrimPrefix(host, "www.")) {
-		return "", c.UsageError("expected a domain, not a public or shared suffix")
-	}
-	return host, nil
-}
-
-type subdomainObs struct {
-	name      string
-	firstSeen string
-	lastSeen  string
-}
-
-func subdomains(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
-	domain, err := subdomainHost(in)
-	if err != nil {
-		r.Fail(err)
-		return
+		return "", nil, c.UsageError("expected a domain, not a public or shared suffix")
 	}
 	var active []c.SourceSpec
 	for _, src := range subdomainSources {
@@ -47,110 +34,92 @@ func subdomains(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		}
 	}
 	if len(active) == 0 {
-		r.Fail(c.UsageError("no enabled subdomain sources"))
+		return "", nil, c.UsageError("no enabled subdomain sources")
+	}
+	return host, active, nil
+}
+
+// Each source observation contributes one date to both range endpoints.
+type subdomainObs struct{ name, seen string }
+
+func subdomains(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
+	domain, active, err := subdomainInputs(in)
+	if err != nil {
+		r.Fail(err)
 		return
 	}
-
 	type sourceOut struct {
-		src  c.SourceSpec
 		rows []subdomainObs
 		ms   int64
 		err  error
 	}
 	results := make([]sourceOut, len(active))
-	var wg sync.WaitGroup
-	for i, src := range active {
-		wg.Go(func() {
-			start := time.Now()
-			sctx, cancel := context.WithTimeout(ctx, subdomainSourceTimeout)
-			defer cancel()
-			var rows []subdomainObs
-			var fetchErr error
-			switch src.ID {
-			case "crtsh":
-				rows, fetchErr = fetchCrtSh(sctx, env.Net, domain)
-			case "certspotter":
-				rows, fetchErr = fetchCertSpotter(sctx, env.Net, domain)
-			case "wayback":
-				rows, fetchErr = fetchWaybackSubdomains(sctx, env.Net, domain)
-			}
-			results[i] = sourceOut{src: src, rows: rows, ms: time.Since(start).Milliseconds(), err: fetchErr}
-		})
-	}
-	wg.Wait()
+	c.Parallel(len(active), len(active), func(i int) {
+		start := time.Now()
+		sctx, cancel := context.WithTimeout(ctx, subdomainSourceTimeout)
+		defer cancel()
+		out := &results[i]
+		switch active[i].ID {
+		case "crtsh":
+			out.rows, out.err = fetchCrtSh(sctx, env.Net, domain)
+		case "certspotter":
+			out.rows, out.err = fetchCertSpotter(sctx, env.Net, domain)
+		case "wayback":
+			out.rows, out.err = fetchWaybackSubdomains(sctx, env.Net, domain)
+		}
+		out.ms = time.Since(start).Milliseconds()
+	})
 
 	merged := map[string]*c.SubdomainRecord{}
 	var firstErr error
-	var okSources int
-	for _, res := range results {
-		status := c.SourceStatus{
-			ID:     res.src.ID,
-			Origin: res.src.Origins[0],
-			Status: c.SourceOK,
-			Items:  len(res.rows),
-			Ms:     res.ms,
-		}
+	success := false
+	for i, res := range results {
+		src := active[i]
+		status := c.NewSourceStatus(src.ID, len(res.rows), res.err)
+		status.Origin, status.Ms = src.Origins[0], res.ms
+		r.Source(status)
 		if res.err != nil {
-			status.Status = c.SourceFailed
-			if d := c.ErrorFrom(res.err); d.ExitCode == c.ExitUpstreamRefused || d.ExitCode == c.ExitPolicy {
-				status.Status = c.SourceBlocked
-			}
-			status.Reason = res.err.Error()
-			r.Warn(res.src.ID+": "+res.err.Error(), true)
-			if firstErr == nil {
-				firstErr = res.err
-			}
-			r.Source(status)
+			r.Warn(src.ID+": "+status.Reason, true)
+			firstErr = cmp.Or(firstErr, res.err)
 			continue
 		}
-		okSources++
-		if len(res.rows) == 0 {
-			status.Status = c.SourceEmpty
-		}
-		r.Source(status)
+		success = true
 		for _, obs := range res.rows {
 			name := normalizeSubdomain(obs.name, domain)
 			if name == "" {
 				continue
 			}
-			rec, exists := merged[name]
-			if !exists {
+			rec := merged[name]
+			if rec == nil {
 				rec = &c.SubdomainRecord{Name: name}
 				merged[name] = rec
 			}
-			if !slices.Contains(rec.Sources, res.src.ID) {
-				rec.Sources = append(rec.Sources, res.src.ID)
+			if !slices.Contains(rec.Sources, src.ID) {
+				rec.Sources = append(rec.Sources, src.ID)
 			}
-			if obs.firstSeen != "" && (rec.FirstSeen == "" || obs.firstSeen < rec.FirstSeen) {
-				rec.FirstSeen = obs.firstSeen
+			if obs.seen != "" && (rec.FirstSeen == "" || obs.seen < rec.FirstSeen) {
+				rec.FirstSeen = obs.seen
 			}
-			if obs.lastSeen != "" && (rec.LastSeen == "" || obs.lastSeen > rec.LastSeen) {
-				rec.LastSeen = obs.lastSeen
-			}
+			rec.LastSeen = max(rec.LastSeen, obs.seen)
 		}
 	}
 
-	if okSources == 0 && firstErr != nil {
+	if !success {
 		r.Fail(firstErr)
 		return
 	}
 
-	records := make([]c.SubdomainRecord, 0, len(merged))
-	for _, rec := range merged {
-		slices.Sort(rec.Sources)
-		records = append(records, *rec)
-	}
-	slices.SortFunc(records, func(a, b c.SubdomainRecord) int {
-		return strings.Compare(a.Name, b.Name)
-	})
+	names := slices.Sorted(maps.Keys(merged))
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	if len(records) > limit {
-		records = records[:limit]
+	records := make([]c.SubdomainRecord, min(limit, len(names)))
+	for i := range records {
+		rec := merged[names[i]]
+		slices.Sort(rec.Sources)
+		records[i] = *rec
 	}
-
 	if in.Bool("resolve", false) && len(records) > 0 {
 		resolveSubdomains(ctx, env.Net, records, r)
 	}
@@ -163,26 +132,18 @@ func subdomains(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 func resolveSubdomains(ctx context.Context, net c.Net, records []c.SubdomainRecord, r *c.EngineResult) {
 	families := [...]string{"A", "AAAA"}
 	errs := make([][2]error, len(records))
-	slots := make(chan struct{}, 6)
-	var wg sync.WaitGroup
-	for i := range records {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			var ips []string
-			for j, qtype := range families {
-				ans, err := net.Resolve(ctx, c.DNSQuery{Name: records[i].Name, Type: qtype})
-				errs[i][j] = err
-				for _, ip := range ans.Records {
-					if !slices.Contains(ips, ip) {
-						ips = append(ips, ip)
-					}
+	c.Parallel(len(records), 6, func(i int) {
+		rec := &records[i]
+		for j, qtype := range families {
+			ans, err := net.Resolve(ctx, c.DNSQuery{Name: rec.Name, Type: qtype})
+			errs[i][j] = err
+			for _, ip := range ans.Records {
+				if !slices.Contains(rec.IPs, ip) {
+					rec.IPs = append(rec.IPs, ip)
 				}
 			}
-			records[i].IPs = ips
-		})
-	}
-	wg.Wait()
+		}
+	})
 	for i, pair := range errs {
 		resolved := len(records[i].IPs) > 0
 		if resolved || pair[0] == nil && pair[1] == nil {
@@ -202,7 +163,7 @@ func normalizeSubdomain(raw, domain string) string {
 	for strings.HasPrefix(host, "*.") {
 		host = strings.TrimPrefix(host, "*.")
 	}
-	if host == "" || !c.ValidFixedOrigin("https://"+host) || strings.HasPrefix(host, "*.") {
+	if !c.ValidFixedOrigin("https://" + host) {
 		return ""
 	}
 	if host != domain && !strings.HasSuffix(host, "."+domain) {
@@ -216,54 +177,32 @@ func datePrefix(raw string) string {
 	if len(raw) >= 10 && raw[4] == '-' && raw[7] == '-' {
 		return raw[:10]
 	}
-	if len(raw) >= 8 {
-		allDigits := true
-		for i := range 8 {
-			if raw[i] < '0' || raw[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			return raw[0:4] + "-" + raw[4:6] + "-" + raw[6:8]
-		}
+	if len(raw) >= 8 && strings.Trim(raw[:8], "0123456789") == "" {
+		return raw[:4] + "-" + raw[4:6] + "-" + raw[6:8]
 	}
 	return ""
 }
 
 func fetchCrtSh(ctx context.Context, net c.Net, domain string) ([]subdomainObs, error) {
 	u := crtshOrigin + "/?" + url.Values{"q": {"%." + domain}, "output": {"json"}}.Encode()
-	resp, err := net.Fetch(ctx, c.HTTPRequest{Source: "crtsh", Method: "GET", URL: u, Header: map[string]string{"Accept": "application/json"}})
-	if err != nil {
-		return nil, err
-	}
-	if err := checkCTStatus("crtsh", resp); err != nil {
-		return nil, err
-	}
-	if len(strings.TrimSpace(string(resp.Body))) == 0 {
-		return nil, nil
-	}
 	var entries []struct {
 		CommonName     string `json:"common_name"`
 		NameValue      string `json:"name_value"`
 		NotBefore      string `json:"not_before"`
 		EntryTimestamp string `json:"entry_timestamp"`
 	}
-	if err := json.Unmarshal(resp.Body, &entries); err != nil {
-		return nil, fmt.Errorf("crtsh invalid JSON: %w", err)
+	if err := readSource(ctx, net, "crtsh", u, &entries); err != nil {
+		return nil, err
 	}
 	var out []subdomainObs
 	for _, e := range entries {
-		seen := datePrefix(e.NotBefore)
-		if seen == "" {
-			seen = datePrefix(e.EntryTimestamp)
-		}
+		seen := cmp.Or(datePrefix(e.NotBefore), datePrefix(e.EntryTimestamp))
 		if e.CommonName != "" {
-			out = append(out, subdomainObs{name: e.CommonName, firstSeen: seen, lastSeen: seen})
+			out = append(out, subdomainObs{e.CommonName, seen})
 		}
 		for line := range strings.SplitSeq(e.NameValue, "\n") {
 			if line != "" {
-				out = append(out, subdomainObs{name: line, firstSeen: seen, lastSeen: seen})
+				out = append(out, subdomainObs{line, seen})
 			}
 		}
 	}
@@ -273,25 +212,18 @@ func fetchCrtSh(ctx context.Context, net c.Net, domain string) ([]subdomainObs, 
 func fetchCertSpotter(ctx context.Context, net c.Net, domain string) ([]subdomainObs, error) {
 	v := url.Values{"domain": {domain}, "include_subdomains": {"true"}, "expand": {"dns_names"}}
 	u := certspotterOrigin + "/v1/issuances?" + v.Encode()
-	resp, err := net.Fetch(ctx, c.HTTPRequest{Source: "certspotter", Method: "GET", URL: u, Header: map[string]string{"Accept": "application/json"}})
-	if err != nil {
-		return nil, err
-	}
-	if err := checkCTStatus("certspotter", resp); err != nil {
-		return nil, err
-	}
 	var entries []struct {
 		DNSNames  []string `json:"dns_names"`
 		NotBefore string   `json:"not_before"`
 	}
-	if err := json.Unmarshal(resp.Body, &entries); err != nil {
-		return nil, fmt.Errorf("certspotter invalid JSON: %w", err)
+	if err := readSource(ctx, net, "certspotter", u, &entries); err != nil {
+		return nil, err
 	}
 	var out []subdomainObs
 	for _, e := range entries {
 		seen := datePrefix(e.NotBefore)
 		for _, name := range e.DNSNames {
-			out = append(out, subdomainObs{name: name, firstSeen: seen, lastSeen: seen})
+			out = append(out, subdomainObs{name, seen})
 		}
 	}
 	return out, nil
@@ -306,16 +238,9 @@ func fetchWaybackSubdomains(ctx context.Context, net c.Net, domain string) ([]su
 		"limit":    {"500"},
 	}
 	u := waybackOrigin + "/cdx/search/cdx?" + v.Encode()
-	resp, err := net.Fetch(ctx, c.HTTPRequest{Source: "wayback", Method: "GET", URL: u, Header: map[string]string{"Accept": "application/json"}})
-	if err != nil {
-		return nil, err
-	}
-	if err := checkCTStatus("wayback", resp); err != nil {
-		return nil, err
-	}
 	var rows [][]string
-	if err := json.Unmarshal(resp.Body, &rows); err != nil {
-		return nil, fmt.Errorf("wayback invalid JSON: %w", err)
+	if err := readSource(ctx, net, "wayback", u, &rows); err != nil {
+		return nil, err
 	}
 	if len(rows) <= 1 {
 		return nil, nil
@@ -337,12 +262,16 @@ func fetchWaybackSubdomains(ctx context.Context, net c.Net, domain string) ([]su
 		if len(row) > 1 {
 			seen = datePrefix(row[1])
 		}
-		out = append(out, subdomainObs{name: parsed.Hostname(), firstSeen: seen, lastSeen: seen})
+		out = append(out, subdomainObs{parsed.Hostname(), seen})
 	}
 	return out, nil
 }
 
-func checkCTStatus(source string, resp *c.HTTPResponse) error {
+func readSource(ctx context.Context, net c.Net, source, target string, dst any) error {
+	resp, err := net.Fetch(ctx, c.HTTPRequest{Source: source, Method: "GET", URL: target, Header: map[string]string{"Accept": "application/json"}})
+	if err != nil {
+		return err
+	}
 	if resp == nil {
 		return fmt.Errorf("%s empty response", source)
 	}
@@ -354,6 +283,12 @@ func checkCTStatus(source string, resp *c.HTTPResponse) error {
 	}
 	if resp.Status != 200 {
 		return fmt.Errorf("%s HTTP %d", source, resp.Status)
+	}
+	if source == "crtsh" && len(bytes.TrimSpace(resp.Body)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(resp.Body, dst); err != nil {
+		return fmt.Errorf("%s invalid JSON: %w", source, err)
 	}
 	return nil
 }

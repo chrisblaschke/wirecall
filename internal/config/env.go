@@ -51,9 +51,7 @@ func Load() (Env, error) {
 		GitHubToken:  strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
 		SECUserAgent: strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")),
 		Term:         os.Getenv("TERM"),
-	}
-	if v, ok := os.LookupEnv("NO_COLOR"); ok && v != "" {
-		e.NoColor = true
+		NoColor:      os.Getenv("NO_COLOR") != "",
 	}
 	if strings.ContainsAny(e.SECUserAgent, "\r\n") {
 		return Env{}, errors.New("SEC_EDGAR_USER_AGENT must be a single line")
@@ -99,12 +97,8 @@ func ParseSearchURL(raw string) (*SearchBackend, error) {
 	kind := SearchSearXNG
 	rest := raw
 	if prefix, after, ok := strings.Cut(raw, "+"); ok && !strings.Contains(prefix, "://") {
-		switch SearchKind(strings.ToLower(prefix)) {
-		case SearchSearXNG:
-			kind = SearchSearXNG
-		case SearchAx0s:
-			kind = SearchAx0s
-		default:
+		kind = SearchKind(strings.ToLower(prefix))
+		if kind != SearchSearXNG && kind != SearchAx0s {
 			return nil, fmt.Errorf("unknown backend kind %q (want searxng or ax0s)", prefix)
 		}
 		rest = after

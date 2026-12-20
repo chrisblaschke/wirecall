@@ -104,9 +104,12 @@ type LDGraph struct {
 
 // Entities indexes only this document's bounded, flattened JSON-LD.
 func Entities(doc *Node) LDGraph {
-	g := LDGraph{Nodes: extractJSONLD(doc, true), ids: make(map[string]map[string]any)}
+	g := LDGraph{Nodes: extractJSONLD(doc, true)}
 	for _, n := range g.Nodes {
 		if id := ldID(n); id != "" && len(n) > len(g.ids[id]) {
+			if g.ids == nil {
+				g.ids = make(map[string]map[string]any)
+			}
 			g.ids[id] = n
 		}
 	}
@@ -212,7 +215,7 @@ func ExtractScriptJSON(raw []byte, marker string) (json.RawMessage, bool) {
 	if len(marker) == 0 {
 		return nil, false
 	}
-	for attempt := 0; attempt < 32; attempt++ {
+	for range 32 {
 		_, rest, ok := bytes.Cut(raw, []byte(marker))
 		if !ok {
 			break
@@ -240,14 +243,11 @@ const maxLD = 512
 // Reject pathological nesting before allocating a tree of interface values.
 func boundedJSON(data []byte) bool {
 	depth := 0
-	quoted, escaped := false, false
-	for _, b := range data {
-		if escaped {
-			escaped = false
-			continue
-		}
+	quoted := false
+	for i := 0; i < len(data); i++ {
+		b := data[i]
 		if quoted && b == '\\' {
-			escaped = true
+			i++ // escaped byte
 			continue
 		}
 		if b == '"' {

@@ -509,7 +509,7 @@ func TestSMTPConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.converse(client, "", rcpts, contracts.SMTPResult{Domain: "acme.com", MXHost: "mx.acme.com"}, nil)
+	res, err := s.converse(client, "", rcpts, contracts.SMTPResult{Domain: "acme.com", MXHost: "mx.acme.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,7 @@
 package contracts
 
+import "net/url"
+
 // EngineResult is the schema_version 2.0 envelope every research command and
 // MCP tool returns. Items hold records from records.go (or SearchHit, or raw
 // catalog JSON for `api run`). Network results always set
@@ -39,6 +41,30 @@ type SourceStatus struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// NewSourceStatus distinguishes a successful empty result from an upstream
+// refusal, a policy block or a failed request. Partial results keep their count.
+func NewSourceStatus(id string, count int, err error) SourceStatus {
+	s := SourceStatus{ID: id, Status: SourceOK, Items: count}
+	if err != nil {
+		s.Status, s.Reason = SourceFailed, err.Error()
+		if code := ErrorFrom(err).ExitCode; code == ExitUpstreamRefused || code == ExitPolicy {
+			s.Status = SourceBlocked
+		}
+	} else if count == 0 {
+		s.Status = SourceEmpty
+	}
+	return s
+}
+
+// Status attributes a web result to the requested origin, not a redirect.
+func (req HTTPRequest) Status(count int, err error) SourceStatus {
+	s := NewSourceStatus(req.Source, count, err)
+	if u, _ := url.Parse(req.URL); u != nil {
+		s.Origin = u.Scheme + "://" + u.Host
+	}
+	return s
+}
+
 // NetworkSummary counts what the session sent. Trace is filled only with
 // --trace-net (and always on stderr in that mode).
 type NetworkSummary struct {
@@ -64,6 +90,18 @@ func (r *EngineResult) Add(items ...any) {
 func (r *EngineResult) Warn(msg string, partial bool) {
 	r.Warnings = append(r.Warnings, msg)
 	r.Partial = r.Partial || partial
+}
+
+// WarnErrors marks incomplete results in source order and returns the last
+// failure, for commands that fail only when no source produced evidence.
+func (r *EngineResult) WarnErrors(errs ...error) (last error) {
+	for _, err := range errs {
+		if err != nil {
+			r.Warn(err.Error(), true)
+			last = err
+		}
+	}
+	return last
 }
 
 // Fail sets Error from err (see ErrorFrom) and clears OK. Items already

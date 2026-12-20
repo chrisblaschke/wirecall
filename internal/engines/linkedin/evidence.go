@@ -1,9 +1,11 @@
 package linkedin
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
@@ -32,7 +34,7 @@ func Evidence(record any, source, u, method string) []c.Evidence {
 			}
 		case reflect.Map:
 			keys := v.MapKeys()
-			slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+			sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 			for _, k := range keys {
 				walk(v.MapIndex(k), path+"."+k.String())
 			}
@@ -51,45 +53,19 @@ func Evidence(record any, source, u, method string) []c.Evidence {
 // Preserve the preferred source's value, including on disagreement. Keep
 // both sources' evidence, remapping indexes when a list is combined.
 func MergePerson(p *c.Person, other c.Person) {
-	if p.Name == "" {
-		p.Name = other.Name
-	}
-	if p.FirstName == "" {
-		p.FirstName = other.FirstName
-	}
-	if p.LastName == "" {
-		p.LastName = other.LastName
-	}
-	if p.Headline == "" {
-		p.Headline = other.Headline
-	}
-	if p.Title == "" {
-		p.Title = other.Title
-	}
-	if p.Company == "" {
-		p.Company = other.Company
-	}
-	if p.Location == "" {
-		p.Location = other.Location
-	}
-	if p.About == "" {
-		p.About = other.About
-	}
-	if p.ImageURL == "" {
-		p.ImageURL = other.ImageURL
-	}
-	if p.LinkedInURL == "" {
-		p.LinkedInURL = other.LinkedInURL
-	}
-	if p.Website == "" {
-		p.Website = other.Website
-	}
-	if p.Followers == 0 {
-		p.Followers = other.Followers
-	}
-	if p.Connections == "" {
-		p.Connections = other.Connections
-	}
+	p.Name = cmp.Or(p.Name, other.Name)
+	p.FirstName = cmp.Or(p.FirstName, other.FirstName)
+	p.LastName = cmp.Or(p.LastName, other.LastName)
+	p.Headline = cmp.Or(p.Headline, other.Headline)
+	p.Title = cmp.Or(p.Title, other.Title)
+	p.Company = cmp.Or(p.Company, other.Company)
+	p.Location = cmp.Or(p.Location, other.Location)
+	p.About = cmp.Or(p.About, other.About)
+	p.ImageURL = cmp.Or(p.ImageURL, other.ImageURL)
+	p.LinkedInURL = cmp.Or(p.LinkedInURL, other.LinkedInURL)
+	p.Website = cmp.Or(p.Website, other.Website)
+	p.Followers = cmp.Or(p.Followers, other.Followers)
+	p.Connections = cmp.Or(p.Connections, other.Connections)
 	if len(p.Experience) == 0 {
 		p.Experience = other.Experience
 	}
@@ -100,9 +76,7 @@ func MergePerson(p *c.Person, other c.Person) {
 		if p.Profiles == nil {
 			p.Profiles = map[string]string{}
 		}
-		if p.Profiles[k] == "" {
-			p.Profiles[k] = v
-		}
+		p.Profiles[k] = cmp.Or(p.Profiles[k], v)
 	}
 	remap := map[string]string{}
 	merge := func(name string, dst *[]string, values []string) {
@@ -122,9 +96,7 @@ func MergePerson(p *c.Person, other c.Person) {
 	merge("skills", &p.Skills, other.Skills)
 	merge("languages", &p.Languages, other.Languages)
 	for _, ev := range other.Evidence {
-		if field := remap[ev.Field]; field != "" {
-			ev.Field = field
-		}
+		ev.Field = cmp.Or(remap[ev.Field], ev.Field)
 		p.Evidence = append(p.Evidence, ev)
 	}
 	p.Confidence = max(p.Confidence, other.Confidence)

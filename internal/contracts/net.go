@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Net is the only way an engine reaches the network. The single non-test
@@ -67,7 +68,12 @@ func (r *HTTPResponse) Get(name string) string {
 	if r == nil {
 		return ""
 	}
-	for k, v := range r.Header {
+	return HeaderValue(r.Header, name)
+}
+
+// HeaderValue returns the first value, including for noncanonical header names.
+func HeaderValue(headers map[string][]string, name string) string {
+	for k, v := range headers {
 		if strings.EqualFold(k, name) && len(v) > 0 {
 			return v[0]
 		}
@@ -97,6 +103,19 @@ type DNSQuery struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
 	DoH  string `json:"doh,omitempty"`
+}
+
+// ResolveAll runs independent lookups concurrently and preserves query order,
+// including partial answers and errors.
+func ResolveAll(ctx context.Context, net Net, queries []DNSQuery) ([]DNSAnswer, []error) {
+	answers := make([]DNSAnswer, len(queries))
+	errs := make([]error, len(queries))
+	var wg sync.WaitGroup
+	for i, q := range queries {
+		wg.Go(func() { answers[i], errs[i] = net.Resolve(ctx, q) })
+	}
+	wg.Wait()
+	return answers, errs
 }
 
 // DNSAnswer holds parsed records. Records carries A/AAAA/TXT/NS/CNAME/PTR/

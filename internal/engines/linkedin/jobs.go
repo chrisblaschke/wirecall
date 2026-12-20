@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
@@ -16,7 +15,7 @@ import (
 
 const guest = origin + "/jobs-guest/jobs/api/"
 
-var digits = regexp.MustCompile(`^[0-9]+$`)
+func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 
 func jobID(raw string) string {
 	if strings.HasPrefix(raw, "linkedin.com/") || strings.HasPrefix(raw, "www.linkedin.com/") {
@@ -32,7 +31,7 @@ func jobID(raw string) string {
 		}
 		raw = raw[strings.LastIndex(raw, "-")+1:]
 	}
-	if !digits.MatchString(raw) {
+	if !digits(raw) {
 		return ""
 	}
 	return raw
@@ -44,7 +43,7 @@ func jobParams(in c.Input) (url.Values, error) {
 		q.Set("location", location)
 	}
 	if company := in.String("company"); company != "" {
-		if digits.MatchString(company) {
+		if digits(company) {
 			q.Set("f_C", company)
 		} else {
 			keywords += " " + company
@@ -127,8 +126,7 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 	}
 	seen := map[string]bool{}
 	hydrate := in.Bool("hydrate", false)
-	stop := false
-	for start := 0; !stop && r.Count < in.Limit; start += 25 {
+	for start := 0; r.Count < in.Limit; start += 25 {
 		q.Set("start", strconv.Itoa(start))
 		u := guest + "seeMoreJobPostings/search?" + q.Encode()
 		doc, err := fetch(ctx, net, jobs.ID, u)
@@ -139,7 +137,6 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 			}
 			return
 		}
-		before := r.Count
 		var batch []c.Job
 		for _, j := range cards(doc, u) {
 			if seen[j.ID] {
@@ -147,66 +144,45 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 			}
 			seen[j.ID] = true
 			batch = append(batch, j)
-			if before+len(batch) >= in.Limit {
+			if r.Count+len(batch) >= in.Limit {
 				break
 			}
 		}
-		if hydrate && len(batch) > 0 {
-			type hydrated struct {
-				job c.Job
-				err error
-			}
-			res := make([]hydrated, len(batch))
-			var stopped atomic.Bool
-			var wg sync.WaitGroup
-			slots := make(chan struct{}, 4)
-			for i, j := range batch {
-				wg.Go(func() {
-					slots <- struct{}{}
-					defer func() { <-slots }()
-					if stopped.Load() || ctx.Err() != nil {
-						return
-					}
-					full, err := detail(ctx, net, j.ID)
-					res[i] = hydrated{job: full, err: err}
-					if err != nil {
-						if d := c.ErrorFrom(err); d.ExitCode == c.ExitUpstreamRefused || d.ExitCode == c.ExitPolicy {
-							stopped.Store(true)
-						}
-					}
-				})
-			}
-			wg.Wait()
-			if stopped.Load() {
-				// Keep the remaining cards already received but make no more requests.
-				hydrate, stop = false, true
-			}
-			for i := range batch {
-				if res[i].err != nil {
-					r.Warn(res[i].err.Error(), true)
-					continue
+		if len(batch) == 0 {
+			return
+		}
+		var stopped atomic.Bool
+		if hydrate {
+			errs := make([]error, len(batch))
+			c.Parallel(len(batch), 4, func(i int) {
+				if stopped.Load() || ctx.Err() != nil {
+					return
 				}
-				if res[i].job.ID != "" {
-					j := batch[i]
-					full := res[i].job
-					full.Company = cmp.Or(full.Company, j.Company)
-					full.CompanyURL = cmp.Or(full.CompanyURL, j.CompanyURL)
-					full.Title = cmp.Or(full.Title, j.Title)
-					full.Location = cmp.Or(full.Location, j.Location)
-					full.PostedAt = cmp.Or(full.PostedAt, j.PostedAt)
-					full.URL = j.URL
-					full.Evidence = append(full.Evidence, j.Evidence...)
-					batch[i] = full
+				j := batch[i]
+				full, err := detail(ctx, net, j.ID)
+				if err != nil {
+					errs[i] = err
+					if d := c.ErrorFrom(err); d.ExitCode == c.ExitUpstreamRefused || d.ExitCode == c.ExitPolicy {
+						stopped.Store(true)
+					}
+					return
 				}
-			}
+				full.Company = cmp.Or(full.Company, j.Company)
+				full.CompanyURL = cmp.Or(full.CompanyURL, j.CompanyURL)
+				full.Title = cmp.Or(full.Title, j.Title)
+				full.Location = cmp.Or(full.Location, j.Location)
+				full.PostedAt = cmp.Or(full.PostedAt, j.PostedAt)
+				full.URL = j.URL
+				full.Evidence = append(full.Evidence, j.Evidence...)
+				batch[i] = full
+			})
+			r.WarnErrors(errs...)
 		}
 		for _, j := range batch {
 			r.Add(j)
-			if r.Count >= in.Limit {
-				return
-			}
 		}
-		if before == r.Count {
+		// Keep the remaining cards already received but make no more requests.
+		if stopped.Load() {
 			return
 		}
 	}
@@ -215,29 +191,23 @@ func listJobs(ctx context.Context, in c.Input, net c.Net, r *c.EngineResult) {
 var amount = regexp.MustCompile(`[0-9][0-9,]*(?:\.[0-9]+)?`)
 
 func salary(j *c.Job, s string) {
-	switch {
-	case strings.Contains(s, "CAD") || strings.Contains(s, "CA$"):
-		j.Currency = "CAD"
-	case strings.Contains(s, "AUD") || strings.Contains(s, "A$"):
-		j.Currency = "AUD"
-	case strings.Contains(s, "$") || strings.Contains(s, "USD"):
-		j.Currency = "USD"
-	case strings.Contains(s, "€"):
-		j.Currency = "EUR"
-	case strings.Contains(s, "£"):
-		j.Currency = "GBP"
+	for _, currency := range []struct{ symbol, code string }{
+		{"CA$", "CAD"}, {"CAD", "CAD"}, {"A$", "AUD"}, {"AUD", "AUD"},
+		{"$", "USD"}, {"USD", "USD"}, {"€", "EUR"}, {"£", "GBP"},
+	} {
+		if strings.Contains(s, currency.symbol) {
+			j.Currency = currency.code
+			break
+		}
 	}
-	vals := amount.FindAllString(s, 2)
-	if len(vals) > 0 {
-		j.SalaryMin, _ = strconv.ParseFloat(strings.ReplaceAll(vals[0], ",", ""), 64)
-	}
-	if len(vals) > 1 {
-		j.SalaryMax, _ = strconv.ParseFloat(strings.ReplaceAll(vals[1], ",", ""), 64)
+	bounds := [...]*float64{&j.SalaryMin, &j.SalaryMax}
+	for i, raw := range amount.FindAllString(s, len(bounds)) {
+		*bounds[i], _ = strconv.ParseFloat(strings.ReplaceAll(raw, ",", ""), 64)
 	}
 	s = strings.ToLower(s)
-	for _, unit := range []string{"year", "month", "hour"} {
-		if strings.Contains(s, unit) || strings.Contains(s, "/"+map[string]string{"year": "yr", "month": "mo", "hour": "hr"}[unit]) {
-			j.SalaryUnit = unit
+	for _, unit := range []struct{ name, short string }{{"year", "/yr"}, {"month", "/mo"}, {"hour", "/hr"}} {
+		if strings.Contains(s, unit.name) || strings.Contains(s, unit.short) {
+			j.SalaryUnit = unit.name
 			break
 		}
 	}

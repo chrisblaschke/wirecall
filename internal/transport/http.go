@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -39,10 +40,7 @@ type route struct {
 // Fetch authorizes each caller before consulting the session cache. Only
 // bodyless GETs and HEADs with identical wire and redirect policies share.
 func (s *Session) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
-	r.Method = strings.ToUpper(r.Method)
-	if r.Method == "" {
-		r.Method = http.MethodGet
-	}
+	r.Method = strings.ToUpper(cmp.Or(r.Method, http.MethodGet))
 	ev := contracts.NetEvent{Source: r.Source, Method: r.Method}
 	t, err := parseTarget(r.URL)
 	if err != nil {
@@ -64,7 +62,7 @@ func (s *Session) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contract
 		limit = min(limit, r.MaxBytes)
 	}
 	headers := filterHeaders(r.Header)
-	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(r.Body) != 0 {
+	if !contracts.ReadMethod(r.Method) || len(r.Body) != 0 {
 		return s.fetch(ctx, r, t, rt, headers, limit)
 	}
 
@@ -115,7 +113,7 @@ func (s *Session) fetch(ctx context.Context, r contracts.HTTPRequest, t target, 
 		loc := resp.Get("Location")
 		if resp.Status < 300 || resp.Status > 399 || resp.Status == 304 || loc == "" {
 			resp.Redirects = redirects
-			return resp, statusError(resp)
+			return resp, statusError(resp, t.origin)
 		}
 		next, err := t.u.Parse(loc)
 		if err != nil {
@@ -182,7 +180,7 @@ func (s *Session) classify(t target, r contracts.HTTPRequest) (route, error) {
 // classifyLocked handles the stateful classes: directed seeds and
 // discovered URLs. Caller holds mu.
 func (s *Session) classifyLocked(t target, r contracts.HTTPRequest) (route, string) {
-	safeMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
+	safeMethod := contracts.ReadMethod(r.Method)
 	okPort := t.defaultPort(s.o.Spec.Directed.AllowHTTP)
 	if seed := s.seedFor(t.host); seed != "" && okPort && s.o.Spec.Directed.Scope != contracts.ScopeNone {
 		if !safeMethod {
@@ -255,14 +253,8 @@ func (s *Session) followable(rt *route, t target) error {
 func (s *Session) do(ctx context.Context, class string, r contracts.HTTPRequest, headers requestHeaders, method string, body []byte, t target, limit int64) (*contracts.HTTPResponse, error) {
 	ev := contracts.NetEvent{Kind: contracts.EventHTTP, Class: class, Source: r.Source, Method: method,
 		Origin: t.origin, Path: tracePath(t.u), Port: t.port, BytesSent: int64(len(body))}
-	s.mu.Lock()
-	spent := s.bytesIn >= sessionCap
-	s.mu.Unlock()
-	if spent {
-		return nil, s.refuse(contracts.ErrTooLarge, ev, "session byte budget exhausted")
-	}
-	if err := s.take(); err != nil {
-		return nil, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
+	if err := s.take(ev); err != nil {
+		return nil, err
 	}
 	release, err := acquire(ctx, t.host, class == contracts.ClassLocal && s.local.Loopback)
 	if err != nil {
@@ -362,13 +354,10 @@ func (s *Session) readBody(r io.Reader, limit int64) (data []byte, truncated, ex
 			// A cap is reached. One more byte, read but never kept or
 			// counted, tells whether anything was cut off.
 			n, err := io.ReadFull(r, buf[:1])
-			if n == 0 {
-				if err == io.EOF {
-					err = nil
-				}
-				return data, false, false, err
+			if err == io.EOF {
+				err = nil
 			}
-			return data, true, want > 0, nil
+			return data, n > 0, n > 0 && want > 0, err
 		}
 		n, err := r.Read(buf[:grant])
 		data = append(data, buf[:n]...)
@@ -388,19 +377,12 @@ func (s *Session) readBody(r io.Reader, limit int64) (data []byte, truncated, ex
 
 // statusError maps upstream rate limiting to a NetError; the response is
 // still returned so engines can inspect it.
-func statusError(r *contracts.HTTPResponse) error {
+func statusError(r *contracts.HTTPResponse, origin string) error {
 	if r.Status != http.StatusTooManyRequests && r.Status != 999 {
 		return nil
 	}
 	retry, _ := strconv.Atoi(r.Get("Retry-After"))
-	return &contracts.NetError{Kind: contracts.ErrRateLimited, Status: r.Status, RetryAfter: max(retry, 0), Msg: "rate limited by " + originOf(r.FinalURL)}
-}
-
-func originOf(raw string) string {
-	if t, err := parseTarget(raw); err == nil {
-		return t.origin
-	}
-	return "upstream"
+	return &contracts.NetError{Kind: contracts.ErrRateLimited, Status: r.Status, RetryAfter: max(retry, 0), Msg: "rate limited by " + origin}
 }
 
 func tlsInfo(cs *tls.ConnectionState) *contracts.TLSInfo {

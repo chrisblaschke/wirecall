@@ -27,10 +27,11 @@ type crawler struct {
 func crawl(ctx context.Context, in contracts.Input, env contracts.Env, raw string, res *contracts.EngineResult) {
 	seed, _ := url.Parse(raw)
 	c := crawler{ctx: ctx, net: env.Net, in: in, seed: seed, res: res, rules: map[string]*textx.Robots{}, listed: map[string]bool{}, limit: in.Limit}
+	spec := Map.Spec()
 	if c.limit <= 0 {
-		c.limit = Map.Spec().DefaultLimit
+		c.limit = spec.DefaultLimit
 	}
-	c.limit = min(c.limit, Map.Spec().MaxLimit)
+	c.limit = min(c.limit, spec.MaxLimit)
 	robots, err := c.robots(seed)
 	if err != nil {
 		report(res, contracts.HTTPRequest{URL: raw, Source: "directed"}, err, 0)
@@ -193,11 +194,7 @@ func (c *crawler) bfs(raw string, depth int) {
 		pages := make([]page, len(frontier))
 		parallel(len(frontier), func(i int) {
 			r, err := c.get(frontier[i])
-			if err != nil {
-				pages[i].err = err
-				return
-			}
-			doc, err := linkDocument(r)
+			doc, err := linkDocument(r, err)
 			if err != nil {
 				pages[i].err = err
 				return

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -68,8 +69,8 @@ func (s *Session) resolveSystem(ctx context.Context, q contracts.DNSQuery, charg
 	ans := contracts.DNSAnswer{Name: q.Name, Type: q.Type}
 	ev := contracts.NetEvent{Kind: contracts.EventDNS, Class: contracts.ClassDirected, QType: q.Type, Name: q.Name}
 	if charge {
-		if err := s.take(); err != nil {
-			return ans, s.refuse(contracts.ErrScope, ev, err.(*contracts.NetError).Msg)
+		if err := s.take(ev); err != nil {
+			return ans, err
 		}
 	}
 	start := time.Now()
@@ -77,13 +78,13 @@ func (s *Session) resolveSystem(ctx context.Context, q contracts.DNSQuery, charg
 	ans.Ms, ans.Via = since(start), "system"
 	ev.Answers, ev.DurationMs = len(ans.Records)+len(ans.MX)+len(ans.SRV), ans.Ms
 	s.record(ev)
-	var dnsErr *net.DNSError
+	dnsErr, _ := errors.AsType[*net.DNSError](err)
 	switch {
-	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
+	case dnsErr != nil && dnsErr.IsNotFound:
 		ans.NXDomain = true
 	case err != nil:
 		kind := contracts.ErrUnreachable
-		if ctx.Err() != nil || (errors.As(err, &dnsErr) && dnsErr.IsTimeout) {
+		if ctx.Err() != nil || (dnsErr != nil && dnsErr.IsTimeout) {
 			kind = contracts.ErrTimeout
 		}
 		return ans, &contracts.NetError{Kind: kind, Msg: ans.Type + " lookup failed for " + ans.Name}
@@ -187,10 +188,9 @@ func (s *Session) doh(ctx context.Context, provider, name, qtype string) (contra
 	}
 	source := ""
 	for id, origins := range s.fixed {
-		for _, o := range origins {
-			if o == origin {
-				source = id
-			}
+		if slices.Contains(origins, origin) {
+			source = id
+			break
 		}
 	}
 	if source == "" {
@@ -218,7 +218,7 @@ func (s *Session) doh(ctx context.Context, provider, name, qtype string) (contra
 // dohMessage builds a query with ID 0 and recursion desired (RFC 8484 4.1).
 func dohMessage(name string, qtype uint16) []byte {
 	msg := []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}
-	for _, label := range strings.Split(name, ".") {
+	for label := range strings.SplitSeq(name, ".") {
 		msg = append(msg, byte(len(label)))
 		msg = append(msg, label...)
 	}
@@ -320,7 +320,7 @@ func parseDoH(msg []byte, qtype uint16, ans *contracts.DNSAnswer) error {
 // offset just past it in the original position.
 func readName(msg []byte, off int) (string, int, error) {
 	var labels []string
-	end := -1
+	end := 0
 	for jumps := 0; ; {
 		if off >= len(msg) {
 			return "", 0, errMalformed
@@ -328,17 +328,12 @@ func readName(msg []byte, off int) (string, int, error) {
 		n := int(msg[off])
 		switch {
 		case n == 0:
-			if end < 0 {
-				end = off + 1
-			}
-			return strings.Join(labels, "."), end, nil
+			return strings.Join(labels, "."), cmp.Or(end, off+1), nil
 		case n&0xc0 == 0xc0:
 			if off+1 >= len(msg) || jumps > 32 {
 				return "", 0, errMalformed
 			}
-			if end < 0 {
-				end = off + 2
-			}
+			end = cmp.Or(end, off+2)
 			off = int(binary.BigEndian.Uint16(msg[off:]) & 0x3fff)
 			jumps++
 		case n > 63 || off+1+n > len(msg):

@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,8 +101,14 @@ func New(o Options) (*Session, error) {
 	if !o.MCP {
 		s.local = o.Config.Search
 	}
-	for _, h := range seedsFrom(o.Spec, o.Input) {
-		s.addSeed(h, false)
+	for _, arg := range o.Spec.Args {
+		if arg.Target != contracts.TargetNone {
+			for _, v := range o.Input.List(arg.Name) {
+				if h := seedHost(v); h != "" {
+					s.addSeed(h, false)
+				}
+			}
+		}
 	}
 	s.discLeft = o.Spec.Directed.MaxDiscovered
 	if o.Input.Read > 0 {
@@ -158,16 +165,14 @@ func (s *Session) seedFor(host string) string {
 // siteSeedFor picks the most specific matching seed so overlapping targets
 // have deterministic first-redirect budgets. Caller holds mu.
 func (s *Session) siteSeedFor(host string) string {
-	if s.seeds[host] {
-		return host
-	}
-	var best string
-	for seed := range s.seeds {
-		if len(seed) > len(best) && withinSite(host, seed) {
-			best = seed
+	// Walk label boundaries from most to least specific instead of scanning
+	// the entire seed map for every lookup.
+	for seed := host; seed != ""; _, seed, _ = strings.Cut(seed, ".") {
+		if s.seeds[seed] && (seed == host || withinSite(host, seed)) {
+			return seed
 		}
 	}
-	return best
+	return ""
 }
 
 // dnsInScope: seed sites and their subdomains, plus names learned from
@@ -176,17 +181,26 @@ func (s *Session) dnsInScope(name string) bool {
 	return s.dnsNames[name] || s.siteSeedFor(name) != ""
 }
 
-// take charges one request against MaxRequests.
-func (s *Session) take() error {
+// take charges one request. Record refusals after releasing mu: the
+// trace acquires the same lock.
+func (s *Session) take(ev contracts.NetEvent) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return &contracts.NetError{Kind: contracts.ErrScope, Msg: "session closed"}
+	var msg string
+	kind := contracts.ErrScope
+	switch {
+	case ev.Kind == contracts.EventHTTP && s.bytesIn >= sessionCap:
+		kind, msg = contracts.ErrTooLarge, "session byte budget exhausted"
+	case s.closed:
+		msg = "session closed"
+	case s.requests >= s.o.MaxRequests:
+		msg = "request cap reached (--max-requests)"
+	default:
+		s.requests++
 	}
-	if s.requests >= s.o.MaxRequests {
-		return &contracts.NetError{Kind: contracts.ErrScope, Msg: "request cap reached (--max-requests)"}
+	s.mu.Unlock()
+	if msg != "" {
+		return s.refuse(kind, ev, msg)
 	}
-	s.requests++
 	return nil
 }
 

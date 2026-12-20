@@ -6,29 +6,22 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 const maxDepth = 128
 
 var (
-	voidTags  = set("area base br col embed hr img input link meta param source track wbr")
-	rawText   = set("script style textarea title")
-	blockTags = set("address article aside blockquote br dd div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table td th tr ul")
+	voidTags  = textx.WordSet("area base br col embed hr img input link meta param source track wbr")
+	rawText   = textx.WordSet("script style textarea title")
+	blockTags = textx.WordSet("address article aside blockquote br dd div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table td th tr ul")
 	// closedBy lists open tags implicitly closed when a given tag starts.
 	closedBy = map[string][]string{
-		"p": {"p"}, "li": {"li"}, "dt": {"dt", "dd"}, "dd": {"dt", "dd"}, "tr": {"tr", "td", "th"},
+		"li": {"li"}, "dt": {"dt", "dd"}, "dd": {"dt", "dd"}, "tr": {"tr", "td", "th"},
 		"td": {"td", "th"}, "th": {"td", "th"}, "option": {"option"}, "a": {"a"}, "thead": {"thead"}, "tbody": {"thead", "tbody"}, "tfoot": {"thead", "tbody"},
-		"div": {"p"}, "ul": {"p"}, "ol": {"p"}, "table": {"p"}, "pre": {"p"}, "blockquote": {"p"}, "section": {"p"}, "header": {"p"}, "footer": {"p"},
 	}
 )
-
-func set(s string) map[string]bool {
-	m := map[string]bool{}
-	for _, f := range strings.Fields(s) {
-		m[f] = true
-	}
-	return m
-}
 
 var charsetPattern = regexp.MustCompile(`(?i)charset\s*=\s*['"]?([\w-]+)`)
 
@@ -86,14 +79,9 @@ func parse(s string) *Node {
 		s = s[lt:]
 		switch {
 		case strings.HasPrefix(s, "<!--"):
-			end := strings.Index(s[4:], "-->")
-			if end < 0 {
-				add(&Node{Type: CommentNode, Data: s[4:]})
-				s = ""
-			} else {
-				add(&Node{Type: CommentNode, Data: s[4 : 4+end]})
-				s = s[4+end+3:]
-			}
+			data, rest, _ := strings.Cut(s[4:], "-->")
+			add(&Node{Type: CommentNode, Data: data})
+			s = rest
 		case strings.HasPrefix(s, "<!") || strings.HasPrefix(s, "<?"):
 			end := strings.IndexByte(s, '>')
 			if end < 0 {
@@ -104,13 +92,12 @@ func parse(s string) *Node {
 			}
 			s = s[end+1:]
 		case strings.HasPrefix(s, "</"):
-			end := strings.IndexByte(s, '>')
-			if end < 0 {
-				s = ""
+			tag, rest, closed := strings.Cut(s[2:], ">")
+			s = rest
+			if !closed {
 				break
 			}
-			name := strings.ToLower(strings.TrimSpace(s[2:end]))
-			s = s[end+1:]
+			name := strings.ToLower(strings.TrimSpace(tag))
 			for i := len(stack) - 1; i > 0; i-- {
 				if stack[i].Tag == name {
 					stack = stack[:i]

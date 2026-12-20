@@ -85,14 +85,16 @@ func parseCompany(doc *htmlx.Node, u string) c.Company {
 			}
 		}
 	}
-	if org.Name == "" {
-		org.Confidence = .75
-	}
 	// Only attribute missing fields to HTML, not JSON-LD values.
 	html := c.Company{}
+	fill := func(dst, observed *string, fallback string) {
+		if *dst == "" {
+			*dst, *observed = fallback, fallback
+		}
+	}
 	if org.Name == "" {
-		html.Name = heading
-		org.Name = html.Name
+		org.Confidence = .75
+		html.Name, org.Name = heading, heading
 	}
 	if org.Description == "" {
 		html.Description = cmp.Or(doc.First("[data-test-id=about-us__description],.about-us__description").Text(), meta.Description)
@@ -107,37 +109,17 @@ func parseCompany(doc *htmlx.Node, u string) c.Company {
 		if companyDomain(site) != "" {
 			site = "https://" + site
 		}
-		if siteDomain(site) != "" {
-			html.URL = site
-			html.Domain = siteDomain(site)
-			org.URL = site
-			org.Domain = html.Domain
+		if domain := siteDomain(site); domain != "" {
+			html.URL, org.URL = site, site
+			html.Domain, org.Domain = domain, domain
 		}
 	}
-	if org.Industry == "" {
-		html.Industry = fields["industry"]
-		org.Industry = html.Industry
-	}
-	if org.Size == "" {
-		html.Size = fields["company size"]
-		org.Size = html.Size
-	}
-	if org.Headquarters == "" {
-		html.Headquarters = fields["headquarters"]
-		org.Headquarters = html.Headquarters
-	}
-	if org.Founded == "" {
-		html.Founded = fields["founded"]
-		org.Founded = html.Founded
-	}
-	if org.Specialties == "" {
-		html.Specialties = fields["specialties"]
-		org.Specialties = html.Specialties
-	}
-	if org.LogoURL == "" {
-		html.LogoURL = meta.Image
-		org.LogoURL = html.LogoURL
-	}
+	fill(&org.Industry, &html.Industry, fields["industry"])
+	fill(&org.Size, &html.Size, fields["company size"])
+	fill(&org.Headquarters, &html.Headquarters, fields["headquarters"])
+	fill(&org.Founded, &html.Founded, fields["founded"])
+	fill(&org.Specialties, &html.Specialties, fields["specialties"])
+	fill(&org.LogoURL, &html.LogoURL, meta.Image)
 	html.Followers = followers(meta.Description + " " + doc.Text())
 	org.Followers = html.Followers
 	org.Evidence = append(org.Evidence, Evidence(html, company.ID, u, c.MethodHTML)...)

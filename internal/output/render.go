@@ -41,11 +41,7 @@ func (f *Formatter) RenderEngineResult(w io.Writer, r c.EngineResult) error {
 			}
 		}
 		for _, row := range rows {
-			cells := make([]string, len(keys))
-			for i, k := range keys {
-				cells[i] = scalar(row[k])
-			}
-			if err := out.Write(csvRow(cells)); err != nil {
+			if err := out.Write(csvRow(cells(row, keys))); err != nil {
 				return err
 			}
 		}
@@ -199,6 +195,14 @@ func records(items []any, fields []string, human bool) ([]map[string]any, []stri
 	return rows, keys
 }
 
+func cells(row map[string]any, keys []string) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = scalar(row[k])
+	}
+	return out
+}
+
 func (f *Formatter) table(ew *errWriter, items []any) {
 	rows, keys := records(items, f.Fields, true)
 	if len(rows) == 0 || len(keys) == 0 {
@@ -208,11 +212,7 @@ func (f *Formatter) table(ew *errWriter, items []any) {
 	vals = append(vals, slices.Clone(keys))
 	widths := make([]int, len(keys))
 	for _, r := range rows {
-		cells := make([]string, len(keys))
-		for i, k := range keys {
-			cells[i] = scalar(r[k])
-		}
-		vals = append(vals, cells)
+		vals = append(vals, cells(r, keys))
 	}
 	for _, row := range vals {
 		for i, v := range row {
@@ -250,10 +250,8 @@ func (f *Formatter) table(ew *errWriter, items []any) {
 			}
 			continue
 		}
-		for i, v := range row {
-			if i < len(row)-1 {
-				row[i] = pad(v, widths[i])
-			}
+		for i := range len(row) - 1 {
+			row[i] = pad(row[i], widths[i])
 		}
 		line := strings.Join(row, "  ")
 		if n == 0 {
@@ -374,17 +372,11 @@ func (f *Formatter) RenderOrigins(w io.Writer, origins []string) error {
 		return writeLines(w, origins)
 	}
 	if f.Format == FormatCSV {
-		out := csv.NewWriter(w)
-		if err := out.Write([]string{"origin"}); err != nil {
-			return err
-		}
+		rows := [][]string{{"origin"}}
 		for _, o := range origins {
-			if err := out.Write(csvRow([]string{o})); err != nil {
-				return err
-			}
+			rows = append(rows, csvRow([]string{o}))
 		}
-		out.Flush()
-		return out.Error()
+		return csv.NewWriter(w).WriteAll(rows)
 	}
 	if f.Format != FormatTable && f.Format != FormatMD {
 		return f.writeJSON(w, origins)

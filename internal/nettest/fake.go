@@ -5,6 +5,7 @@
 package nettest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,9 +27,9 @@ var (
 // non-nil response or error.
 type Fake struct {
 	mu            sync.Mutex
-	http          map[string]httpFixture // "METHOD URL"
-	dns           map[string]dnsFixture  // "TYPE name"
-	smtp          map[string]smtpFixture // domain
+	http          map[string]fixture[*contracts.HTTPResponse] // "METHOD URL"
+	dns           map[string]fixture[contracts.DNSAnswer]     // "TYPE name"
+	smtp          map[string]fixture[contracts.SMTPResult]    // domain
 	search        map[string][]contracts.SearchHit
 	searchReports map[string]contracts.SearchReport
 	calls         []Call
@@ -41,17 +42,16 @@ type Fake struct {
 	OnSearchDetailed func(ctx context.Context, q contracts.SearchQuery) (*contracts.SearchReport, error)
 }
 
-type httpFixture struct {
-	resp *contracts.HTTPResponse
-	err  error
+type fixture[T any] struct {
+	value T
+	err   error
 }
-type dnsFixture struct {
-	ans contracts.DNSAnswer
-	err error
-}
-type smtpFixture struct {
-	res contracts.SMTPResult
-	err error
+
+func register[T any](f *Fake, m map[string]fixture[T], key string, value T, err error) *Fake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m[key] = fixture[T]{value, err}
+	return f
 }
 
 // Call records one invocation in order.
@@ -66,9 +66,9 @@ type Call struct {
 // New returns an empty Fake.
 func New() *Fake {
 	return &Fake{
-		http:          map[string]httpFixture{},
-		dns:           map[string]dnsFixture{},
-		smtp:          map[string]smtpFixture{},
+		http:          make(map[string]fixture[*contracts.HTTPResponse]),
+		dns:           make(map[string]fixture[contracts.DNSAnswer]),
+		smtp:          make(map[string]fixture[contracts.SMTPResult]),
 		search:        map[string][]contracts.SearchHit{},
 		searchReports: map[string]contracts.SearchReport{},
 	}
@@ -78,26 +78,16 @@ func New() *Fake {
 func (f *Fake) Env() contracts.Env { return contracts.Env{Net: f, Search: f} }
 
 func httpKey(method, url string) string {
-	if method == "" {
-		method = "GET"
-	}
-	return strings.ToUpper(method) + " " + url
+	return strings.ToUpper(cmp.Or(method, "GET")) + " " + url
 }
 
 // AddResponse registers a full response for method and URL. FinalURL and
 // Status default to url and 200.
 func (f *Fake) AddResponse(method, url string, r *contracts.HTTPResponse) *Fake {
 	cp := *r
-	if cp.FinalURL == "" {
-		cp.FinalURL = url
-	}
-	if cp.Status == 0 {
-		cp.Status = 200
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.http[httpKey(method, url)] = httpFixture{resp: &cp}
-	return f
+	cp.FinalURL = cmp.Or(cp.FinalURL, url)
+	cp.Status = cmp.Or(cp.Status, 200)
+	return register(f, f.http, httpKey(method, url), &cp, nil)
 }
 
 // AddBody registers a GET response with a status, content type and body.
@@ -130,33 +120,20 @@ func (f *Fake) AddJSON(url string, v any) *Fake {
 
 // AddFetchError makes method+URL fail with err (typically *contracts.NetError).
 func (f *Fake) AddFetchError(method, url string, err error) *Fake {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.http[httpKey(method, url)] = httpFixture{err: err}
-	return f
+	return register(f, f.http, httpKey(method, url), nil, err)
 }
 
 // AddDNS registers an answer for type and name (case-insensitive). Name and
 // Type are filled in if empty.
 func (f *Fake) AddDNS(qtype, name string, ans contracts.DNSAnswer) *Fake {
-	if ans.Name == "" {
-		ans.Name = name
-	}
-	if ans.Type == "" {
-		ans.Type = strings.ToUpper(qtype)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.dns[dnsKey(qtype, name)] = dnsFixture{ans: ans}
-	return f
+	ans.Name = cmp.Or(ans.Name, name)
+	ans.Type = cmp.Or(ans.Type, strings.ToUpper(qtype))
+	return register(f, f.dns, dnsKey(qtype, name), ans, nil)
 }
 
 // AddDNSError makes a DNS query fail.
 func (f *Fake) AddDNSError(qtype, name string, err error) *Fake {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.dns[dnsKey(qtype, name)] = dnsFixture{err: err}
-	return f
+	return register(f, f.dns, dnsKey(qtype, name), contracts.DNSAnswer{}, err)
 }
 
 func dnsKey(qtype, name string) string {
@@ -165,55 +142,41 @@ func dnsKey(qtype, name string) string {
 
 // AddSMTP registers the probe result for a domain.
 func (f *Fake) AddSMTP(domain string, res contracts.SMTPResult) *Fake {
-	if res.Domain == "" {
-		res.Domain = domain
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.smtp[strings.ToLower(domain)] = smtpFixture{res: res}
-	return f
+	res.Domain = cmp.Or(res.Domain, domain)
+	return register(f, f.smtp, strings.ToLower(domain), res, nil)
 }
 
 // AddSMTPError makes a probe for domain fail (e.g. ErrUnreachable for port 25).
 func (f *Fake) AddSMTPError(domain string, err error) *Fake {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.smtp[strings.ToLower(domain)] = smtpFixture{err: err}
-	return f
+	return register(f, f.smtp, strings.ToLower(domain), contracts.SMTPResult{}, err)
 }
 
 // AddSearch registers hits for an exact query string. Rank is filled in
 // order when zero.
 func (f *Fake) AddSearch(query string, hits ...contracts.SearchHit) *Fake {
-	hits = slices.Clone(hits)
-	for i := range hits {
-		if hits[i].Rank == 0 {
-			hits[i].Rank = i + 1
-		}
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.search[query] = hits
+	f.search[query] = ranked(hits)
 	return f
+}
+
+func ranked(hits []contracts.SearchHit) []contracts.SearchHit {
+	hits = slices.Clone(hits)
+	for i := range hits {
+		hits[i].Rank = cmp.Or(hits[i].Rank, i+1)
+	}
+	return hits
 }
 
 // AddSearchReport registers hits along with per-engine source statuses and
 // warnings for an exact query string.
 func (f *Fake) AddSearchReport(query string, rep contracts.SearchReport) *Fake {
-	cp := contracts.SearchReport{
-		Hits:     slices.Clone(rep.Hits),
-		Sources:  slices.Clone(rep.Sources),
-		Warnings: slices.Clone(rep.Warnings),
-	}
-	for i := range cp.Hits {
-		if cp.Hits[i].Rank == 0 {
-			cp.Hits[i].Rank = i + 1
-		}
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.searchReports[query] = cp
-	f.search[query] = cp.Hits
+	rep.Hits = ranked(rep.Hits)
+	rep.Sources = slices.Clone(rep.Sources)
+	rep.Warnings = slices.Clone(rep.Warnings)
+	f.searchReports[query] = rep
 	return f
 }
 
@@ -253,10 +216,10 @@ func (f *Fake) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.H
 	if fx.err != nil {
 		return nil, fx.err
 	}
-	resp := *fx.resp
-	resp.Header = maps.Clone(fx.resp.Header)
-	resp.Redirects = slices.Clone(fx.resp.Redirects)
-	resp.Body = slices.Clone(fx.resp.Body)
+	resp := *fx.value
+	resp.Header = maps.Clone(resp.Header)
+	resp.Redirects = slices.Clone(resp.Redirects)
+	resp.Body = slices.Clone(resp.Body)
 	if head {
 		resp.Body = nil
 	}
@@ -266,21 +229,29 @@ func (f *Fake) Fetch(ctx context.Context, r contracts.HTTPRequest) (*contracts.H
 	return &resp, nil
 }
 
+// A hook may return a value and an error. Only (nil, nil) falls through.
+func hook[Q, T any](ctx context.Context, q Q, fn func(context.Context, Q) (*T, error)) (T, error, bool) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err, true
+	}
+	if fn == nil {
+		return zero, nil, false
+	}
+	v, err := fn(ctx, q)
+	if v == nil {
+		return zero, err, err != nil
+	}
+	return *v, err, true
+}
+
 // Resolve serves a DNS fixture; an unknown name returns NXDomain, matching
 // what a real resolver reports for a name that does not exist.
 func (f *Fake) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.DNSAnswer, error) {
 	cp := q
 	f.record(Call{Kind: contracts.EventDNS, DNS: &cp})
-	if err := ctx.Err(); err != nil {
-		return contracts.DNSAnswer{}, err
-	}
-	if f.OnResolve != nil {
-		if ans, err := f.OnResolve(ctx, q); ans != nil || err != nil {
-			if ans == nil {
-				return contracts.DNSAnswer{}, err
-			}
-			return *ans, err
-		}
+	if v, err, ok := hook(ctx, q, f.OnResolve); ok {
+		return v, err
 	}
 	f.mu.Lock()
 	fx, ok := f.dns[dnsKey(q.Type, q.Name)]
@@ -288,7 +259,7 @@ func (f *Fake) Resolve(ctx context.Context, q contracts.DNSQuery) (contracts.DNS
 	if !ok {
 		return contracts.DNSAnswer{Name: q.Name, Type: strings.ToUpper(q.Type), NXDomain: true}, nil
 	}
-	ans := fx.ans
+	ans := fx.value
 	ans.Records = slices.Clone(ans.Records)
 	ans.MX = slices.Clone(ans.MX)
 	ans.SRV = slices.Clone(ans.SRV)
@@ -301,16 +272,8 @@ func (f *Fake) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contracts.
 	cp := p
 	cp.Recipients = slices.Clone(p.Recipients)
 	f.record(Call{Kind: contracts.EventSMTP, SMTP: &cp})
-	if err := ctx.Err(); err != nil {
-		return contracts.SMTPResult{}, err
-	}
-	if f.OnProbe != nil {
-		if res, err := f.OnProbe(ctx, p); res != nil || err != nil {
-			if res == nil {
-				return contracts.SMTPResult{}, err
-			}
-			return *res, err
-		}
+	if v, err, ok := hook(ctx, p, f.OnProbe); ok {
+		return v, err
 	}
 	f.mu.Lock()
 	fx, ok := f.smtp[strings.ToLower(p.Domain)]
@@ -319,7 +282,7 @@ func (f *Fake) ProbeSMTP(ctx context.Context, p contracts.SMTPProbe) (contracts.
 		return contracts.SMTPResult{Domain: p.Domain, Reason: "smtp_unreachable"},
 			&contracts.NetError{Kind: contracts.ErrUnreachable, Msg: "nettest: no SMTP fixture for " + p.Domain}
 	}
-	res := fx.res
+	res := fx.value
 	res.Recipients = slices.Clone(res.Recipients)
 	res.Stages = slices.Clone(res.Stages)
 	return res, fx.err
@@ -336,16 +299,8 @@ func (f *Fake) Search(ctx context.Context, q contracts.SearchQuery) ([]contracts
 func (f *Fake) SearchDetailed(ctx context.Context, q contracts.SearchQuery) (contracts.SearchReport, error) {
 	cp := q
 	f.record(Call{Kind: "search", Search: &cp})
-	if err := ctx.Err(); err != nil {
-		return contracts.SearchReport{}, err
-	}
-	if f.OnSearchDetailed != nil {
-		if rep, err := f.OnSearchDetailed(ctx, q); rep != nil || err != nil {
-			if rep == nil {
-				return contracts.SearchReport{}, err
-			}
-			return *rep, err
-		}
+	if v, err, ok := hook(ctx, q, f.OnSearchDetailed); ok {
+		return v, err
 	}
 	if f.OnSearch != nil {
 		if hits, err := f.OnSearch(ctx, q); hits != nil || err != nil {
@@ -354,22 +309,16 @@ func (f *Fake) SearchDetailed(ctx context.Context, q contracts.SearchQuery) (con
 	}
 	f.mu.Lock()
 	rep, hasReport := f.searchReports[q.Query]
-	var hits []contracts.SearchHit
-	if hasReport {
-		rep = contracts.SearchReport{
-			Hits:     slices.Clone(rep.Hits),
-			Sources:  slices.Clone(rep.Sources),
-			Warnings: slices.Clone(rep.Warnings),
-		}
-		hits = rep.Hits
-	} else {
-		hits = slices.Clone(f.search[q.Query])
+	if !hasReport {
+		rep.Hits = f.search[q.Query]
 	}
 	f.mu.Unlock()
-	if q.Limit > 0 && len(hits) > q.Limit {
-		hits = hits[:q.Limit]
+	if q.Limit > 0 && len(rep.Hits) > q.Limit {
+		rep.Hits = rep.Hits[:q.Limit]
 	}
-	rep.Hits = hits
+	rep.Hits = slices.Clone(rep.Hits)
+	rep.Sources = slices.Clone(rep.Sources)
+	rep.Warnings = slices.Clone(rep.Warnings)
 	return rep, nil
 }
 

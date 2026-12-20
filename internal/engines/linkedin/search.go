@@ -46,16 +46,19 @@ func (a *results) addCompany(org c.Company) {
 	if org.LinkedInURL == "" {
 		return
 	}
-	for i, old := range a.companies {
-		if old.LinkedInURL == org.LinkedInURL {
-			old.Name = cmp.Or(old.Name, org.Name)
-			old.Description = cmp.Or(old.Description, org.Description)
-			old.Evidence = append(old.Evidence, org.Evidence...)
-			a.companies[i] = old
+	for i := range a.companies {
+		if a.companies[i].LinkedInURL == org.LinkedInURL {
+			mergeCompany(&a.companies[i], org)
 			return
 		}
 	}
 	a.companies = append(a.companies, org)
+}
+
+func mergeCompany(dst *c.Company, src c.Company) {
+	dst.Name = cmp.Or(dst.Name, src.Name)
+	dst.Description = cmp.Or(dst.Description, src.Description)
+	dst.Evidence = append(dst.Evidence, src.Evidence...)
 }
 
 func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactURL string, r *c.EngineResult) results {
@@ -145,16 +148,9 @@ func references(ctx context.Context, in c.Input, env c.Env, kind, query, exactUR
 }
 
 func recordWiki(r *c.EngineResult, n int, err error) {
-	status := c.SourceStatus{ID: Wikidata.ID, Status: c.SourceOK, Items: n}
+	status := c.NewSourceStatus(Wikidata.ID, n, err)
 	if err != nil {
-		status.Status = c.SourceFailed
-		if code := c.ErrorFrom(err).ExitCode; code == c.ExitUpstreamRefused || code == c.ExitPolicy {
-			status.Status = c.SourceBlocked
-		}
-		status.Reason = err.Error()
 		r.Warn(status.ID+": "+status.Reason, true)
-	} else if n == 0 {
-		status.Status = c.SourceEmpty
 	}
 	r.Source(status)
 }
@@ -191,12 +187,13 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 	var orgs []c.Company
 	var wg sync.WaitGroup
 	var siteErr, wikiErr error
+	site := "https://" + domain + "/"
 	if domain != "" {
 		wg.Go(func() {
-			doc, err := fetch(ctx, env.Net, "directed", "https://"+domain+"/")
+			doc, err := fetch(ctx, env.Net, "directed", site)
 			siteErr = err
 			if err == nil {
-				link, method = homepageSlug(doc, "https://"+domain+"/")
+				link, method = homepageSlug(doc, site)
 			}
 		})
 	}
@@ -210,9 +207,7 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 		})
 	}
 	wg.Wait()
-	if siteErr != nil {
-		r.Warn(siteErr.Error(), true)
-	}
+	r.WarnErrors(siteErr)
 	if in.UseSource(Wikidata) {
 		recordWiki(r, len(orgs), wikiErr)
 	}
@@ -224,7 +219,6 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 		}
 	}
 	if link != "" {
-		site := "https://" + domain + "/"
 		org := c.Company{LinkedInURL: link, URL: site, Domain: strings.TrimPrefix(domain, "www."), Confidence: .65}
 		org.Evidence = Evidence(org, "directed", site, method)
 		return link, org
@@ -285,10 +279,7 @@ func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, 
 		}
 		if resolved.LinkedInURL != "" {
 			if len(a.companies) > 0 {
-				hit := a.companies[0]
-				resolved.Name = cmp.Or(resolved.Name, hit.Name)
-				resolved.Description = cmp.Or(resolved.Description, hit.Description)
-				resolved.Evidence = append(resolved.Evidence, hit.Evidence...)
+				mergeCompany(&resolved, a.companies[0])
 			}
 			r.Add(resolved)
 			return nil
@@ -303,50 +294,27 @@ func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, 
 
 func lookup(ctx context.Context, in c.Input, env c.Env, kind string, r *c.EngineResult) {
 	targets := in.List("target")
-	if len(targets) <= 1 {
-		var failed error
-		for _, target := range targets {
-			if err := lookupOne(ctx, in, env, kind, target, r); err != nil {
-				failed = err
-			}
-		}
-		if r.Count == 0 && failed != nil {
-			r.Fail(failed)
+	if len(targets) == 1 {
+		if err := lookupOne(ctx, in, env, kind, targets[0], r); err != nil && r.Count == 0 {
+			r.Fail(err)
 		}
 		return
 	}
 	subs := make([]c.EngineResult, len(targets))
 	errs := make([]error, len(targets))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, 4)
-	for i, target := range targets {
+	c.Parallel(len(targets), 4, func(i int) {
 		subs[i] = c.NewResult(r.Command)
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			errs[i] = lookupOne(ctx, in, env, kind, target, &subs[i])
-		})
-	}
-	wg.Wait()
+		errs[i] = lookupOne(ctx, in, env, kind, targets[i], &subs[i])
+	})
 	var failed error
-	for i := range subs {
-		for _, item := range subs[i].Items {
-			r.Add(item)
-		}
-		for _, s := range subs[i].Sources {
-			r.Source(s)
-		}
-		for _, w := range subs[i].Warnings {
-			r.Warn(w, subs[i].Partial)
-		}
-		if subs[i].Partial {
-			r.Partial = true
-		}
-		if errs[i] != nil {
-			failed = errs[i]
-		}
+	for i, sub := range subs {
+		r.Add(sub.Items...)
+		r.Sources = append(r.Sources, sub.Sources...)
+		r.Warnings = append(r.Warnings, sub.Warnings...)
+		r.Partial = r.Partial || sub.Partial
+		failed = cmp.Or(errs[i], failed)
 	}
-	if r.Count == 0 && failed != nil {
+	if r.Count == 0 {
 		r.Fail(failed)
 	}
 }

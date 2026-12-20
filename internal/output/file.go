@@ -14,10 +14,8 @@ func StreamAtomic(path string, write func(io.Writer) error) (err error) {
 	if path == "" {
 		return errors.New("output path is empty")
 	}
-	dir, base := filepath.Split(filepath.Clean(path))
-	if dir == "" {
-		dir = "."
-	}
+	clean := filepath.Clean(path)
+	dir, base := filepath.Dir(clean), filepath.Base(clean)
 	if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
 		return fmt.Errorf("%s is a directory", path)
 	}

@@ -1,12 +1,15 @@
 package htmlx
 
 import (
+	"cmp"
 	"html"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 // ToMarkdown favors substantive, low-link-density main content. For short
@@ -15,20 +18,11 @@ func ToMarkdown(doc *Node) string {
 	if doc == nil {
 		return ""
 	}
-	root := doc
-	if b := doc.First("body"); b != nil {
-		root = b
-	}
+	root := cmp.Or(doc.First("body"), doc)
 	for _, sel := range []string{"main", "article", "[role=main]"} {
 		candidate := root.First(sel)
-		if candidate == nil {
-			continue
-		}
 		total := utf8.RuneCountInString(candidate.Text())
-		if total < 200 {
-			continue
-		}
-		if !linkHeavy(candidate, total*3/10) {
+		if total >= 200 && !linkHeavy(candidate, total*3/10) {
 			root = candidate
 			break
 		}
@@ -79,6 +73,12 @@ func (w *mdWriter) write(t string) {
 	w.pending = 0
 	w.b.WriteString(t)
 }
+func (w *mdWriter) block(text string) {
+	w.pending = 2
+	w.write(text)
+	w.pending = 2
+}
+
 func (w *mdWriter) children(n *Node) {
 	for _, c := range n.Children {
 		w.node(c)
@@ -116,13 +116,9 @@ func (w *mdWriter) node(n *Node) {
 	case "br":
 		w.pending = max(1, w.pending)
 	case "h1", "h2", "h3", "h4", "h5", "h6":
-		w.pending = 2
-		w.write(strings.Repeat("#", int(n.Tag[1]-'0')) + " " + n.Text())
-		w.pending = 2
+		w.block(strings.Repeat("#", int(n.Tag[1]-'0')) + " " + n.Text())
 	case "hr":
-		w.pending = 2
-		w.write("---")
-		w.pending = 2
+		w.block("---")
 	case "ul", "ol":
 		var count int
 		if n.Tag == "ol" {
@@ -190,15 +186,11 @@ func (w *mdWriter) node(n *Node) {
 			}
 		}
 		fence := strings.Repeat("`", width)
-		w.pending = 2
-		w.write(fence + "\n" + strings.Trim(code.String(), "\n") + "\n" + fence)
-		w.pending = 2
+		w.block(fence + "\n" + strings.Trim(code.String(), "\n") + "\n" + fence)
 	case "blockquote":
 		var q mdWriter
 		q.children(n)
-		w.pending = 2
-		w.write("> " + strings.ReplaceAll(q.b.String(), "\n", "\n> "))
-		w.pending = 2
+		w.block("> " + strings.ReplaceAll(q.b.String(), "\n", "\n> "))
 	case "code", "strong", "b", "em", "i":
 		mark := "_"
 		if n.Tag == "code" {
@@ -218,8 +210,7 @@ func (w *mdWriter) node(n *Node) {
 		}
 		dest, _ := n.Attr(key)
 		if safeURL(dest) {
-			dest = escapeDest.Replace(dest)
-			w.write(prefix + "[" + strings.ReplaceAll(label, "]", "\\]") + "](" + dest + ")")
+			w.write(markdownLink(prefix, label, dest))
 		} else {
 			w.write(label)
 		}
@@ -241,15 +232,23 @@ func (w *mdWriter) preSkip(n *Node) bool {
 
 var escapeDest = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29")
 
-func safeURL(s string) bool {
-	u, err := url.Parse(strings.TrimSpace(s))
-	return s != "" && err == nil && u.User == nil && (u.Scheme == "" || u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto")
+func markdownLink(prefix, label, dest string) string {
+	return prefix + "[" + strings.ReplaceAll(label, "]", "\\]") + "](" + escapeDest.Replace(dest) + ")"
 }
+
+func safeURL(s string) bool {
+	if s == "" {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(s))
+	return err == nil && u.User == nil && (u.Scheme == "" || u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto")
+}
+
+var allowedTags = textx.WordSet("a b i strong em code pre blockquote h1 h2 h3 h4 h5 h6 p div span article section main header figure figcaption img br hr ul ol li dl dt dd table thead tbody tfoot tr th td time")
 
 // HTML emits a limited structural subset, not the original executable markup.
 func HTML(doc *Node) string {
 	var b strings.Builder
-	allowed := set("a b i strong em code pre blockquote h1 h2 h3 h4 h5 h6 p div span article section main header figure figcaption img br hr ul ol li dl dt dd table thead tbody tfoot tr th td time")
 	var emit func(*Node)
 	emit = func(n *Node) {
 		if n.Type == TextNode {
@@ -259,7 +258,7 @@ func HTML(doc *Node) string {
 		if n.Tag == "head" || drop(n, &SanitizeStats{}, false) {
 			return
 		}
-		if allowed[n.Tag] {
+		if allowedTags[n.Tag] {
 			b.WriteString("<" + n.Tag)
 			for _, a := range n.Attrs {
 				switch a.Key {
@@ -278,7 +277,7 @@ func HTML(doc *Node) string {
 		for _, c := range n.Children {
 			emit(c)
 		}
-		if allowed[n.Tag] && !voidTags[n.Tag] {
+		if allowedTags[n.Tag] && !voidTags[n.Tag] {
 			b.WriteString("</" + n.Tag + ">")
 		}
 	}

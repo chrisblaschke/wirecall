@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
 // maxConcurrent bounds in-flight requests on one stdio session.
@@ -67,9 +69,7 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxConcurrent)
 	finish := func(err error) error {
-		wg.Wait()
-		wmu.Lock()
-		defer wmu.Unlock()
+		wg.Wait() // all writes (including writeErr) are complete
 		if writeErr != nil {
 			return writeErr
 		}
@@ -90,14 +90,12 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			case <-ctx.Done():
 				return finish(nil)
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				defer func() { <-sem }()
 				if reply := s.HandleMessage(ctx, line); reply != nil {
 					write(reply)
 				}
-			}()
+			})
 		}
 	}
 }
@@ -133,21 +131,17 @@ func (s *Server) ServeLoopbackHTTP(ctx context.Context, stderr io.Writer) error 
 		s.OnListen(url, token)
 	}
 
-	stopped := make(chan struct{})
 	shutdownDone := make(chan struct{})
-	go func() {
+	stop := context.AfterFunc(ctx, func() {
 		defer close(shutdownDone)
-		select {
-		case <-ctx.Done():
-			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			srv.Shutdown(sctx)
-		case <-stopped:
-		}
-	}()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	})
 	err = srv.Serve(ln)
-	close(stopped)
-	<-shutdownDone
+	if !stop() {
+		<-shutdownDone
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -172,11 +166,11 @@ func (s *Server) httpHandler(token, hostport string) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		if !containsFold(hosts, r.Host) {
+		if !textx.ContainsFold(hosts, r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		if vs := r.Header.Values("Origin"); len(vs) > 1 || len(vs) == 1 && !containsFold(origins, vs[0]) {
+		if vs := r.Header.Values("Origin"); len(vs) > 1 || len(vs) == 1 && !textx.ContainsFold(origins, vs[0]) {
 			http.Error(w, "cross-origin requests are not allowed", http.StatusForbidden)
 			return
 		}
@@ -207,13 +201,4 @@ func (s *Server) httpHandler(token, hostport string) http.Handler {
 		w.Write(reply)
 	})
 	return mux
-}
-
-func containsFold(list []string, v string) bool {
-	for _, item := range list {
-		if strings.EqualFold(item, v) {
-			return true
-		}
-	}
-	return false
 }

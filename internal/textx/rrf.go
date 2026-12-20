@@ -11,11 +11,12 @@ import (
 )
 
 func family(name string) string {
-	switch strings.ToLower(name) {
+	name = strings.ToLower(name)
+	switch name {
 	case "bing", "bing rss", "yahoo", "ddg", "duckduckgo", "duckduckgo web", "ecosia", "qwant":
 		return "bing"
 	}
-	return strings.ToLower(name)
+	return name
 }
 
 // Fuse applies reciprocal rank fusion (k=60) with one best vote per
@@ -56,22 +57,18 @@ func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 				r.Rank = h.Rank
 				r.Engine = h.Engine
 				r.URL, rec.u = u.String(), u
-				if h.Title != "" {
-					r.Title = h.Title
-				}
+				r.Title = cmp.Or(h.Title, r.Title)
 			}
 			if len(h.Snippet) > len(r.Snippet) {
 				r.Snippet = h.Snippet
 			}
-			if r.Published == "" {
-				r.Published = h.Published
-			}
+			r.Published = cmp.Or(r.Published, h.Published)
+			vote := 1 / (60 + float64(h.Rank))
 			for _, engine := range engines {
 				if !slices.Contains(r.Engines, engine) {
 					r.Engines = append(r.Engines, engine)
 				}
 				f := family(engine)
-				vote := 1 / (60 + float64(h.Rank))
 				if vote > rec.best[f] {
 					r.Score += vote - rec.best[f]
 					rec.best[f] = vote
@@ -82,17 +79,16 @@ func Fuse(query string, lists ...[]contracts.SearchHit) []contracts.SearchHit {
 	if len(records) == 0 {
 		return nil
 	}
-	hits := make([]contracts.SearchHit, 0, len(records))
-	q := newLexicalQuery(query)
-	for _, rec := range records {
-		h := rec.hit
-		if len(q.words) > 0 {
-			h.Score = q.score(h, rec.u, rec.best["wikipedia"])
+	if q := newLexicalQuery(query); len(q.words) > 0 {
+		for _, rec := range records {
+			rec.hit.Score = q.score(rec.hit, rec.u, rec.best["wikipedia"])
 		}
-		hits = append(hits, h)
 	}
-	slices.SortStableFunc(hits, func(a, b contracts.SearchHit) int { return cmp.Compare(b.Score, a.Score) })
-	for i := range hits {
+	// Sort the pointers, then copy each full hit only once.
+	slices.SortStableFunc(records, func(a, b *record) int { return cmp.Compare(b.hit.Score, a.hit.Score) })
+	hits := make([]contracts.SearchHit, len(records))
+	for i, rec := range records {
+		hits[i] = rec.hit
 		hits[i].Rank = i + 1
 	}
 	return hits

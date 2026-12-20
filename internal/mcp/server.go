@@ -20,7 +20,7 @@ import (
 const LatestProtocolVersion = "2025-11-25"
 
 // SupportedProtocolVersions are echoed back when a client requests them.
-var SupportedProtocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+var SupportedProtocolVersions = []string{LatestProtocolVersion, "2025-06-18", "2025-03-26", "2024-11-05"}
 
 // MaxMessageBytes bounds one JSON-RPC message on any transport.
 const MaxMessageBytes = 2 << 20
@@ -102,14 +102,13 @@ func (s *Server) HandleMessage(ctx context.Context, raw []byte) []byte {
 func encode(v any) []byte {
 	var buf bytes.Buffer
 	if err := output.WriteJSON(&buf, v, false); err != nil {
-		buf.Reset()
-		buf.WriteString(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error: unencodable result"}}`)
+		return []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error: unencodable result"}}`)
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n")
 }
 
 func errorResponse(id json.RawMessage, code int, msg string) *response {
-	if id == nil {
+	if !validID(id) {
 		id = nullID
 	}
 	return &response{JSONRPC: "2.0", ID: id, Error: &rpcError{code, msg}}
@@ -125,54 +124,35 @@ func validID(id json.RawMessage) bool {
 
 func (s *Server) handleOne(ctx context.Context, raw json.RawMessage) *response {
 	var req request
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		return errorResponse(nullID, CodeInvalidRequest, "invalid request: expected a JSON-RPC object")
 	}
-	notification := req.ID == nil
-	if req.JSONRPC != "2.0" || req.Method == "" || (!notification && !validID(req.ID)) {
-		if notification {
-			return nil
+	if req.ID == nil {
+		if req.JSONRPC == "2.0" {
+			s.notify(req)
 		}
-		id := req.ID
-		if !validID(id) {
-			id = nullID
-		}
-		return errorResponse(id, CodeInvalidRequest, `invalid request: need jsonrpc "2.0", a method and a string or number id`)
-	}
-	if notification {
-		s.notify(req)
 		return nil
+	}
+	if req.JSONRPC != "2.0" || req.Method == "" || !validID(req.ID) {
+		return errorResponse(req.ID, CodeInvalidRequest, `invalid request: need jsonrpc "2.0", a method and a string or number id`)
 	}
 	key := string(req.ID)
 	ctx, cancel := context.WithCancel(ctx)
-	s.track(key, cancel)
-	defer s.untrack(key)
-
-	result, rerr := s.dispatch(ctx, req)
-	if rerr != nil {
-		return &response{JSONRPC: "2.0", ID: req.ID, Error: rerr}
-	}
-	return &response{JSONRPC: "2.0", ID: req.ID, Result: result}
-}
-
-func (s *Server) track(key string, cancel context.CancelFunc) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.inflight == nil {
 		s.inflight = make(map[string]context.CancelFunc)
 	}
 	s.inflight[key] = cancel
-}
-
-func (s *Server) untrack(key string) {
-	s.mu.Lock()
-	cancel := s.inflight[key]
-	delete(s.inflight, key)
 	s.mu.Unlock()
-	if cancel != nil {
+	defer func() {
+		s.mu.Lock()
+		delete(s.inflight, key)
+		s.mu.Unlock()
 		cancel()
-	}
+	}()
+
+	result, rerr := s.dispatch(ctx, req)
+	return &response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr}
 }
 
 func (s *Server) notify(req request) {
@@ -198,10 +178,8 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
-		if len(req.Params) > 0 {
-			if err := json.Unmarshal(req.Params, &p); err != nil {
-				return nil, &rpcError{CodeInvalidParams, "invalid initialize params"}
-			}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, &rpcError{CodeInvalidParams, "invalid initialize params"}
 		}
 		version := LatestProtocolVersion
 		if slices.Contains(SupportedProtocolVersions, p.ProtocolVersion) {

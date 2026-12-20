@@ -1,14 +1,15 @@
 package transport
 
 import (
+	"cmp"
 	"errors"
 	"html"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/chrisblaschke/wirecall/internal/contracts"
 	"github.com/chrisblaschke/wirecall/internal/textx"
 )
 
@@ -53,9 +54,7 @@ func parseTarget(raw string) (target, error) {
 		hostport = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	u.Host, u.Fragment, u.RawFragment = hostport, "", ""
-	if u.Path == "" {
-		u.Path = "/"
-	}
+	u.Path = cmp.Or(u.Path, "/")
 	return target{u: u, host: host, port: port, origin: u.Scheme + "://" + hostport}, nil
 }
 
@@ -81,12 +80,7 @@ func originMatch(pattern string, t target) bool {
 }
 
 func anyOrigin(patterns []string, t target) bool {
-	for _, p := range patterns {
-		if originMatch(p, t) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(patterns, func(p string) bool { return originMatch(p, t) })
 }
 
 func site(host string) string { return textx.Site(host) }
@@ -101,10 +95,8 @@ func seedHost(v string) string {
 	v = strings.TrimSpace(v)
 	switch {
 	case strings.HasPrefix(v, "http://"), strings.HasPrefix(v, "https://"):
-		if t, err := parseTarget(v); err == nil {
-			return t.host
-		}
-		return ""
+		t, _ := parseTarget(v) // errors return a zero target
+		return t.host
 	case strings.Contains(v, "://"):
 		return ""
 	case strings.Contains(v, "@"):
@@ -120,28 +112,13 @@ func seedHost(v string) string {
 	return h
 }
 
-// seedsFrom returns the hosts named by Target arguments.
-func seedsFrom(spec contracts.EngineSpec, in contracts.Input) []string {
-	var out []string
-	for _, a := range spec.Args {
-		if a.Target == contracts.TargetNone {
-			continue
-		}
-		for _, v := range in.List(a.Name) {
-			if h := seedHost(v); h != "" {
-				out = append(out, h)
-			}
-		}
-	}
-	return out
-}
+var corpusEscapes = strings.NewReplacer(`\/`, "/", `\u0026`, "&", `\u003d`, "=")
 
 // corpusText prepares a fixed response for the discovered check: HTML
 // entities, JSON "\/" and "\u0026" escapes are undone, and the
 // percent-decoded form is appended when different.
 func corpusText(body []byte) string {
-	s := strings.NewReplacer(`\/`, "/", `\u0026`, "&", `\u003d`, "=").Replace(string(body))
-	s = html.UnescapeString(s)
+	s := html.UnescapeString(corpusEscapes.Replace(string(body)))
 	if d := percentDecode(s); d != s {
 		s += "\n" + d
 	}

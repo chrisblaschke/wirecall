@@ -113,15 +113,11 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	if u != nil {
 		p.Domain = u.Host
 		p.URL = "https://" + u.Host + "/"
-		name = slug(p.Domain)
+		name = hostSlug(p.Domain)
 	}
 	e := Engine{Kind: "enrich"}
 	var wg sync.WaitGroup
-	type pageResult struct {
-		resp *c.HTTPResponse
-		err  error
-	}
-	var pages [2]pageResult
+	var pages []pageResult
 	var info mailInfo
 	var wikiData c.Company
 	var wikiErr, historyErr, secErr, gleifErr error
@@ -142,11 +138,7 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		}
 		if includes(in, "overview") || includes(in, "social") || includes(in, "people") || includes(in, "tech") {
 			wg.Go(func() {
-				var pageWG sync.WaitGroup
-				for i, path := range []string{"", "about"} {
-					pageWG.Go(func() { pages[i].resp, pages[i].err = get(ctx, env, "directed", home+path) })
-				}
-				pageWG.Wait()
+				pages = fetchPages(ctx, env, []string{home, home + "about"})
 				for _, page := range pages {
 					if page.resp != nil {
 						p.page(page.resp, in)
@@ -182,19 +174,11 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 	}
 	wg.Wait()
 	var failed error
-	warn := func(err error) {
-		if err != nil {
-			failed = err
-			r.Warn(err.Error(), true)
-		}
-	}
 	for _, page := range pages {
-		warn(page.err)
+		failed = cmp.Or(r.WarnErrors(page.err), failed)
 	}
-	warn(wikiErr)
-	warn(historyErr)
-	warn(secErr)
-	warn(gleifErr)
+	failed = cmp.Or(r.WarnErrors(wikiErr, historyErr, secErr, gleifErr, ghErr), failed)
+	failed = cmp.Or(r.WarnErrors(info.errors...), failed)
 	if wikiData.WikidataID != "" {
 		p.WikidataID = wikiData.WikidataID
 		target := wiki + "/wiki/" + p.WikidataID
@@ -211,16 +195,12 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			p.social(wikiData.LinkedInURL, "wikidata", target, c.MethodAPI)
 		}
 	}
-	warn(ghErr)
 	if ghTarget != "" && ghErr == nil {
 		p.set("name", &p.Name, ghData.Name, "github", ghTarget, c.MethodAPI)
 		p.set("description", &p.Description, ghData.Description, "github", ghTarget, c.MethodAPI)
 		p.set("logo_url", &p.LogoURL, ghData.Avatar, "github", ghTarget, c.MethodAPI)
 		p.Followers = ghData.Followers
 		p.Evidence = append(p.Evidence, evidence("followers", strconv.Itoa(ghData.Followers), "github", ghTarget, c.MethodAPI))
-	}
-	for _, err := range info.errors {
-		warn(err)
 	}
 	if includes(in, "dns") {
 		p.MailProvider = info.provider
@@ -246,13 +226,12 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		}
 		p.Evidence = append(p.Evidence, evidence("history.snapshots", strconv.Itoa(len(history)-1), "wayback", archive, c.MethodAPI), evidence("first_seen", p.FirstSeen, "wayback", archive, c.MethodAPI))
 	}
-	if openings.Error == nil && openings.Partial {
+	if openings.Error != nil {
+		failed = r.WarnErrors(openings.Error)
+	} else if openings.Partial {
 		for _, msg := range openings.Warnings {
 			r.Warn(msg, true)
 		}
-	}
-	if openings.Error != nil {
-		warn(openings.Error)
 	}
 	r.Sources = append(r.Sources, openings.Sources...)
 	if openings.Count > 0 {
@@ -261,16 +240,14 @@ func enrich(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 		p.ATS = first.Source
 		p.Evidence = append(p.Evidence, evidence("open_jobs", strconv.Itoa(p.OpenJobs), p.ATS, first.Evidence[0].URL, c.MethodAPI))
 	}
-	if failed != nil && len(p.Evidence)+len(p.Tech)+len(p.people) == 0 {
+	if len(p.Evidence)+len(p.Tech) > 0 {
+		p.Confidence = .85
+	} else if len(p.people) == 0 && (failed != nil || u == nil) {
+		if failed == nil {
+			failed = c.NotFoundError("no matching company found")
+		}
 		r.Fail(failed)
 		return
-	}
-	if u == nil && len(p.Evidence) == 0 && len(p.Tech) == 0 && len(p.people) == 0 {
-		r.Fail(c.NotFoundError("no matching company found"))
-		return
-	}
-	if len(p.Evidence) > 0 || len(p.Tech) > 0 {
-		p.Confidence = .85
 	}
 	r.Add(p.Company)
 	for _, person := range p.people {

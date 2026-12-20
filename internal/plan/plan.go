@@ -5,6 +5,7 @@
 package plan
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,14 +35,9 @@ type BuiltPlan struct {
 	sensitiveParams []string
 }
 
-var (
-	hostPattern  = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
-	loopbackIPv4 = regexp.MustCompile(`^127(\.[0-9]{1,3}){3}$`)
-	placeholder  = regexp.MustCompile(`\{[A-Za-z0-9_.-]+\}`)
-	headerName   = regexp.MustCompile("^[!#$%&'*+.^_\x60|~A-Za-z0-9-]+$")
-)
+var loopbackIPv4 = regexp.MustCompile(`^127(\.[0-9]{1,3}){3}$`)
 
-func (p Planner) validOrigin(origin string) bool {
+func validOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.User != nil || origin != u.Scheme+"://"+u.Host || strings.HasSuffix(u.Host, ":") {
 		return false
@@ -52,7 +48,7 @@ func (p Planner) validOrigin(origin string) bool {
 		}
 	}
 	host := u.Hostname()
-	return u.Scheme == "https" && hostPattern.MatchString(host) && !strings.EqualFold(host, "localhost") && !loopbackIPv4.MatchString(host)
+	return u.Scheme == "https" && contracts.ValidHostname(host) && !strings.EqualFold(host, "localhost") && !loopbackIPv4.MatchString(host)
 }
 
 // PageLimit is shared by the plan preview and the execution loop.
@@ -69,11 +65,11 @@ func PageLimit(op contracts.OperationSpec, opts contracts.ExecutionOptions) int 
 	return 10
 }
 
-func (p Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSpec, rawArgs map[string]any, opts contracts.ExecutionOptions) (*BuiltPlan, error) {
+func (Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSpec, rawArgs map[string]any, opts contracts.ExecutionOptions) (*BuiltPlan, error) {
 	if op.ProviderID != "" && op.ProviderID != provider.ID {
 		return nil, errors.New("operation belongs to another provider")
 	}
-	if !slices.Contains(provider.AllowedOrigins, op.Origin) || !p.validOrigin(op.Origin) {
+	if !slices.Contains(provider.AllowedOrigins, op.Origin) || !validOrigin(op.Origin) {
 		return nil, errors.New("invalid or disallowed operation origin")
 	}
 	if !op.ReadOnly || !contracts.ReadMethod(op.Method) {
@@ -83,9 +79,7 @@ func (p Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSp
 		return nil, errors.New("negative execution limit")
 	}
 	auth := provider.Auth
-	if auth.Type == "" {
-		auth.Type = contracts.AuthNone
-	}
+	auth.Type = cmp.Or(auth.Type, contracts.AuthNone)
 	b := &BuiltPlan{
 		EffectiveArgs: make(map[string]any),
 		QueryParams:   make(url.Values), Headers: make(map[string]string),
@@ -101,11 +95,11 @@ func (p Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSp
 	for _, spec := range op.Params {
 		value, ok := rawArgs[spec.Name]
 		if !ok {
-			if spec.Default != nil {
-				value = spec.Default
-			} else if spec.Required {
-				return nil, fmt.Errorf("missing required parameter %q", spec.Name)
-			} else {
+			value = spec.Default
+			if value == nil {
+				if spec.Required {
+					return nil, fmt.Errorf("missing required parameter %q", spec.Name)
+				}
 				continue
 			}
 		}
@@ -145,17 +139,17 @@ func (p Planner) Build(provider contracts.ProviderSpec, op contracts.OperationSp
 		}
 	}
 	var err error
-	b.ResolvedPath, err = renderPath(op.Path, path, true)
+	b.ResolvedPath, err = renderPath(op.Path, path)
 	if err != nil {
 		return nil, err
 	}
-	pub.Path, err = renderPath(op.Path, publicPath, true)
+	pub.Path, err = renderPath(op.Path, publicPath)
 	if err != nil {
 		return nil, err
 	}
 	pub.URL = op.Origin + pub.Path
 	for k, v := range b.Headers {
-		if !validHeader(k, v) {
+		if !contracts.ValidHeaderName(k) || strings.ContainsFunc(v, unicode.IsControl) {
 			return nil, errors.New("invalid request header")
 		}
 	}
@@ -174,12 +168,12 @@ func validSegment(s string, encodeSlash bool) bool {
 	return true
 }
 
-func renderPath(template string, segments map[string]string, allowEncodedSlash bool) (string, error) {
+func renderPath(template string, segments map[string]string) (string, error) {
 	// Only parameter values validated above may supply an encoded slash.
 	if strings.Contains(strings.ToLower(template), "%2f") {
 		return "", errors.New("unsafe request path")
 	}
-	path := placeholder.ReplaceAllStringFunc(template, func(token string) string {
+	path := contracts.PathPlaceholder.ReplaceAllStringFunc(template, func(token string) string {
 		if s, ok := segments[token[1:len(token)-1]]; ok {
 			return s
 		}
@@ -193,7 +187,7 @@ func renderPath(template string, segments map[string]string, allowEncodedSlash b
 			continue
 		}
 		decoded, err := url.PathUnescape(s)
-		if err != nil || !validSegment(decoded, allowEncodedSlash) {
+		if err != nil || !validSegment(decoded, true) {
 			return "", errors.New("unsafe request path")
 		}
 	}
@@ -205,29 +199,21 @@ func validate(spec contracts.ParamSpec, v any) ([]string, bool) {
 	if err != nil || string(data) == "null" {
 		return nil, false
 	}
+	valid := false
 	switch spec.Type {
 	case "string":
-		if _, ok := v.(string); !ok {
-			return nil, false
-		}
+		_, valid = v.(string)
 	case "boolean":
-		if _, ok := v.(bool); !ok {
-			return nil, false
-		}
+		_, valid = v.(bool)
 	case "integer", "number":
 		f, err := strconv.ParseFloat(string(data), 64)
-		if err != nil || spec.Type == "integer" && math.Trunc(f) != f {
-			return nil, false
-		}
+		valid = err == nil && (spec.Type == "number" || math.Trunc(f) == f)
 	case "array":
-		if data[0] != '[' {
-			return nil, false
-		}
+		valid = data[0] == '['
 	case "object":
-		if data[0] != '{' {
-			return nil, false
-		}
-	default:
+		valid = data[0] == '{'
+	}
+	if !valid {
 		return nil, false
 	}
 	vals := values(data)
@@ -261,10 +247,6 @@ func scalar(raw []byte) string {
 		return s
 	}
 	return string(raw)
-}
-
-func validHeader(k, v string) bool {
-	return headerName.MatchString(k) && strings.IndexFunc(v, unicode.IsControl) < 0
 }
 
 // Request returns the wire request for the first page. It holds no

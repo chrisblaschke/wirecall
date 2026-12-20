@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
@@ -20,25 +19,19 @@ func newsPosts(ctx context.Context, env c.Env, in c.Input, targets []c.PlannedAc
 		err   error
 	}
 	results := make([]batch, len(targets))
-	var wg sync.WaitGroup
-	for i, t := range targets {
-		wg.Go(func() { results[i].posts, results[i].err = readNews(ctx, env, in, t.Source) })
-	}
-	wg.Wait()
+	c.Parallel(len(targets), len(targets), func(i int) {
+		results[i].posts, results[i].err = readNews(ctx, env, in, targets[i].Source)
+	})
 	var failed error
 	successes := 0
 	for i, b := range results {
-		status := c.SourceStatus{ID: targets[i].Source, Status: c.SourceOK, Items: len(b.posts)}
+		status := c.NewSourceStatus(targets[i].Source, len(b.posts), b.err)
 		if b.err != nil {
 			failed = b.err
 			status.Status = c.SourceFailed
-			status.Reason = b.err.Error()
 			r.Warn(status.ID+": "+status.Reason, true)
 		} else {
 			successes++
-			if len(b.posts) == 0 {
-				status.Status = c.SourceEmpty
-			}
 		}
 		r.Source(status)
 	}

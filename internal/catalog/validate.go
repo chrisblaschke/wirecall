@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,10 +59,14 @@ func checkFields(d *json.Decoder, t reflect.Type) error {
 		}
 	case reflect.Map, reflect.Struct:
 		fields := make(map[string]reflect.Type)
+		var required []string
 		if t.Kind() == reflect.Struct {
 			for f := range t.Fields() {
-				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
 				fields[name] = f.Type
+				if options != "omitempty" {
+					required = append(required, name)
+				}
 			}
 		}
 		seen := make(map[string]bool)
@@ -77,25 +80,19 @@ func checkFields(d *json.Decoder, t reflect.Type) error {
 				return fmt.Errorf("duplicate field %q", name)
 			}
 			seen[name] = true
-			var child reflect.Type
+			child := fields[name]
 			if t.Kind() == reflect.Map {
 				child = t.Elem()
-			} else {
-				child = fields[name]
-				if child == nil {
-					return fmt.Errorf("unknown field %q", name)
-				}
+			} else if child == nil {
+				return fmt.Errorf("unknown field %q", name)
 			}
 			if err := checkFields(d, child); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
-		if t.Kind() == reflect.Struct {
-			for f := range t.Fields() {
-				name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
-				if options != "omitempty" && !seen[name] {
-					return fmt.Errorf("missing %q", name)
-				}
+		for _, name := range required {
+			if !seen[name] {
+				return fmt.Errorf("missing %q", name)
 			}
 		}
 	case reflect.Int:
@@ -110,19 +107,13 @@ func checkFields(d *json.Decoder, t reflect.Type) error {
 	return err
 }
 
-var (
-	hostPattern   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
-	headerPattern = regexp.MustCompile("^[!#$%&'*+.^_`|~A-Za-z0-9-]+$")
-	placeholder   = regexp.MustCompile(`\{([A-Za-z0-9_.-]+)\}`)
-)
-
 func validOrigin(s string) bool {
 	authority, ok := strings.CutPrefix(s, "https://")
 	if !ok {
 		return false
 	}
 	host, port, hasPort := strings.Cut(authority, ":")
-	if len(host) > 253 || !hostPattern.MatchString(host) {
+	if len(host) > 253 || !contracts.ValidHostname(host) {
 		return false
 	}
 	if !hasPort {
@@ -134,7 +125,7 @@ func validOrigin(s string) bool {
 
 func validPath(path string) bool {
 	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") &&
-		!strings.ContainsAny(placeholder.ReplaceAllString(path, ""), "{}?#\\") &&
+		!strings.ContainsAny(contracts.PathPlaceholder.ReplaceAllString(path, ""), "{}?#\\") &&
 		!strings.ContainsFunc(path, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
@@ -158,7 +149,7 @@ func validateProvider(p contracts.ProviderSpec) error {
 		origins[origin] = true
 	}
 	for k, v := range p.DefaultHeaders {
-		if !headerPattern.MatchString(k) || strings.ContainsAny(v, "\r\n") {
+		if !contracts.ValidHeaderName(k) || strings.ContainsAny(v, "\r\n") {
 			return fmt.Errorf("invalid default header %q", k)
 		}
 	}
@@ -247,7 +238,7 @@ func validateOperation(op contracts.OperationSpec) error {
 			return fmt.Errorf("invalid type for param %q", p.Name)
 		}
 	}
-	for _, match := range placeholder.FindAllStringSubmatch(op.Path, -1) {
+	for _, match := range contracts.PathPlaceholder.FindAllStringSubmatch(op.Path, -1) {
 		if names[match[1]] != "path" {
 			return fmt.Errorf("missing path param %q", match[1])
 		}

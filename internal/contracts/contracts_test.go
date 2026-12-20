@@ -178,6 +178,32 @@ func TestErrorMapping(t *testing.T) {
 	}
 }
 
+func TestSourceFailuresKeepPartialEvidence(t *testing.T) {
+	req := HTTPRequest{Source: "index", URL: "https://example.org/query?q=private"}
+	blocked := fmt.Errorf("index: %w", &NetError{Kind: ErrRateLimited, Status: 429, Msg: "try later"})
+	failed := errors.New("unavailable")
+	for _, tc := range []struct {
+		count int
+		err   error
+		want  string
+	}{
+		{0, nil, SourceEmpty},
+		{2, nil, SourceOK},
+		{1, failed, SourceFailed},
+		{1, blocked, SourceBlocked},
+		{0, PolicyError("scope"), SourceBlocked},
+	} {
+		status := req.Status(tc.count, tc.err)
+		if status.Status != tc.want || status.Items != tc.count || status.ID != req.Source || status.Origin != "https://example.org" {
+			t.Errorf("status for %d items, %v: %+v", tc.count, tc.err, status)
+		}
+	}
+	r := NewResult("search")
+	if last := r.WarnErrors(nil, blocked, nil, failed, nil); last != failed || !r.OK || !r.Partial || strings.Join(r.Warnings, ";") != blocked.Error()+";"+failed.Error() {
+		t.Fatal("warning order or partial status lost", r, last)
+	}
+}
+
 func TestResultEnvelope(t *testing.T) {
 	r := NewResult("linkedin profile")
 	r.Add(Person{Name: "Ada"})

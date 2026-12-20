@@ -38,15 +38,9 @@ type FeedItem struct {
 // RSS 2.0, RSS 1.0/RDF, or Atom feed candidate.
 func LooksLikeFeed(mime string, data []byte) bool {
 	mime = strings.ToLower(strings.TrimSpace(mime))
-	switch mime {
-	case "application/rss+xml", "application/atom+xml", "application/rdf+xml", "text/xml", "application/xml":
-		return true
-	}
-	if strings.HasSuffix(mime, "+xml") && mime != "application/xhtml+xml" {
-		return true
-	}
 	if mime != "" {
-		return false
+		return mime == "text/xml" || mime == "application/xml" ||
+			strings.HasSuffix(mime, "+xml") && mime != "application/xhtml+xml"
 	}
 	prefix := strings.ToLower(string(bytes.TrimSpace(data[:min(len(data), 1024)])))
 	prefix = strings.TrimPrefix(prefix, "\xef\xbb\xbf")
@@ -71,28 +65,28 @@ func ParseFeed(data []byte, baseURL string, maxItems int) (Feed, bool) {
 	dec.Entity = xml.HTMLEntity
 	dec.CharsetReader = feedCharsetReader
 
-	var root xml.StartElement
+	var f Feed
 	for {
 		tok, err := dec.Token()
 		if err != nil {
 			return Feed{}, false
 		}
-		if se, ok := tok.(xml.StartElement); ok {
-			root = se
-			break
+		root, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
 		}
-	}
-
-	var f Feed
-	var ok bool
-	switch format := strings.ToLower(root.Name.Local); format {
-	case "rss", "rdf":
-		f, ok = parseRSS(dec, root, base, maxItems, format)
-	case "feed":
-		f, ok = parseAtom(dec, root, base, maxItems)
-	}
-	if !ok || (f.Title == "" && f.Description == "" && len(f.Items) == 0) {
-		return Feed{}, false
+		switch format := strings.ToLower(root.Name.Local); format {
+		case "rss", "rdf":
+			f, ok = parseRSS(dec, root, base, maxItems, format)
+		case "feed":
+			f, ok = parseAtom(dec, root, base, maxItems)
+		default:
+			return Feed{}, false
+		}
+		if !ok || (f.Title == "" && f.Description == "" && len(f.Items) == 0) {
+			return Feed{}, false
+		}
+		break
 	}
 	// DecodeElement stops at the closing tag. Reject a second root or garbage.
 	for {
@@ -223,25 +217,23 @@ func feedLink(base *url.URL, href string) string {
 	return ""
 }
 
-type atomDoc struct {
-	Base      string             `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
-	Title     atomText           `xml:"title"`
-	Subtitle  atomText           `xml:"subtitle"`
-	Links     []atomLink         `xml:"link"`
-	Updated   string             `xml:"updated"`
-	Published string             `xml:"published"`
-	Entries   entries[atomEntry] `xml:"entry"`
-}
-
-type atomEntry struct {
+type atomMeta struct {
 	Base      string     `xml:"http://www.w3.org/XML/1998/namespace base,attr"`
 	Title     atomText   `xml:"title"`
 	Links     []atomLink `xml:"link"`
 	Published string     `xml:"published"`
 	Updated   string     `xml:"updated"`
-	Author    struct {
-		Name string `xml:"name"`
-	} `xml:"author"`
+}
+
+type atomDoc struct {
+	atomMeta
+	Subtitle atomText           `xml:"subtitle"`
+	Entries  entries[atomEntry] `xml:"entry"`
+}
+
+type atomEntry struct {
+	atomMeta
+	Author  string   `xml:"author>name"`
 	Summary atomText `xml:"summary"`
 	Content atomText `xml:"content"`
 }
@@ -315,7 +307,7 @@ func parseAtom(dec *xml.Decoder, start xml.StartElement, base *url.URL, maxItems
 			Title:     cleanFeedText(en.Title.cleaned()),
 			Link:      pickAtomLink(atomBase(base, en.Base), en.Links),
 			Published: cleanFeedText(cmp.Or(en.Published, en.Updated)),
-			Author:    cleanFeedText(en.Author.Name),
+			Author:    cleanFeedText(en.Author),
 			Summary:   cmp.Or(en.Summary.cleaned(), en.Content.cleaned()),
 		})
 	}
@@ -334,9 +326,9 @@ func cleanFeedHTML(s string) string {
 	if strings.Contains(s, "<") && strings.Contains(s, ">") {
 		doc := Parse([]byte(s), "utf-8")
 		Sanitize(doc)
-		return collapse(CleanText(doc.Text()))
+		s = doc.Text()
 	}
-	return collapse(CleanText(s))
+	return cleanFeedText(s)
 }
 
 // Markdown renders the feed as a structured Markdown summary.
@@ -361,12 +353,8 @@ func (f Feed) render(markdown bool) string {
 	for _, it := range f.Items {
 		title := cmp.Or(it.Title, it.Link, "Untitled")
 		b.WriteString("- ")
-		if markdown && it.Link != "" && safeURL(it.Link) {
-			b.WriteByte('[')
-			b.WriteString(strings.ReplaceAll(title, "]", "\\]"))
-			b.WriteString("](")
-			b.WriteString(escapeDest.Replace(it.Link))
-			b.WriteByte(')')
+		if markdown && safeURL(it.Link) {
+			b.WriteString(markdownLink("", title, it.Link))
 		} else {
 			b.WriteString(title)
 		}
@@ -392,16 +380,15 @@ func (f Feed) render(markdown bool) string {
 // HTML renders the feed as a safe structural HTML summary.
 func (f Feed) HTML() string {
 	var b strings.Builder
-	if f.Title != "" {
-		b.WriteString("<h1>")
-		b.WriteString(html.EscapeString(f.Title))
-		b.WriteString("</h1>")
+	element := func(open, text, close string) {
+		if text != "" {
+			b.WriteString(open)
+			b.WriteString(html.EscapeString(text))
+			b.WriteString(close)
+		}
 	}
-	if f.Description != "" {
-		b.WriteString("<p>")
-		b.WriteString(html.EscapeString(f.Description))
-		b.WriteString("</p>")
-	}
+	element("<h1>", f.Title, "</h1>")
+	element("<p>", f.Description, "</p>")
 	if len(f.Items) > 0 {
 		b.WriteString("<ul>")
 		for _, it := range f.Items {
@@ -416,16 +403,8 @@ func (f Feed) HTML() string {
 			} else {
 				b.WriteString(html.EscapeString(title))
 			}
-			if it.Published != "" {
-				b.WriteString(" <time>")
-				b.WriteString(html.EscapeString(it.Published))
-				b.WriteString("</time>")
-			}
-			if it.Summary != "" {
-				b.WriteString("<p>")
-				b.WriteString(html.EscapeString(it.Summary))
-				b.WriteString("</p>")
-			}
+			element(" <time>", it.Published, "</time>")
+			element("<p>", it.Summary, "</p>")
 			b.WriteString("</li>")
 		}
 		b.WriteString("</ul>")

@@ -63,12 +63,30 @@ func urlKey(u url.URL) string {
 	return u.String()
 }
 
+// ContainsFold reports whether a list contains a case-insensitive match.
+func ContainsFold(list []string, want string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// WordSet builds a membership table from whitespace-separated words.
+func WordSet(s string) map[string]bool {
+	words := strings.Fields(s)
+	m := make(map[string]bool, len(words))
+	for _, word := range words {
+		m[word] = true
+	}
+	return m
+}
+
 // Multi-label registration and tenant boundaries used by both the engines
 // and transport. This is a curated subset, not a complete public suffix list.
 // Add the shared suffix, never an individual tenant.
-var sharedSuffix = func() map[string]bool {
-	m := make(map[string]bool)
-	for _, suffix := range strings.Fields(`
+var sharedSuffix = WordSet(`
 		co.uk org.uk ac.uk gov.uk net.uk me.uk ltd.uk plc.uk sch.uk nhs.uk police.uk
 		com.au net.au org.au edu.au gov.au asn.au id.au
 		co.jp ne.jp or.jp go.jp ac.jp ad.jp ed.jp gr.jp lg.jp
@@ -106,11 +124,7 @@ var sharedSuffix = func() map[string]bool {
 		readthedocs.io substack.com medium.com blogspot.com myshopify.com
 		webflow.io r2.dev trycloudflare.com deno.dev azurestaticapps.net
 		elasticbeanstalk.com githubusercontent.com amazonaws.com
-	`) {
-		m[suffix] = true
-	}
-	return m
-}()
+`)
 
 // IsPublicSuffix rejects single labels and known shared namespaces. The
 // list is only a denylist: a missing entry never widens a seed's scope.

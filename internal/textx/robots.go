@@ -116,19 +116,15 @@ func robotPath(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		escape := c >= 128 || c == ' '
 		if c == '%' && i+2 < len(s) {
 			if decoded, err := url.PathUnescape(s[i : i+3]); err == nil {
 				c = decoded[0]
 				i += 2
-				if !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~", rune(c)) {
-					b.WriteByte('%')
-					b.WriteByte(hex[c>>4])
-					b.WriteByte(hex[c&15])
-					continue
-				}
+				escape = !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~", rune(c))
 			}
 		}
-		if c >= 128 || c == ' ' {
+		if escape {
 			b.WriteByte('%')
 			b.WriteByte(hex[c>>4])
 			b.WriteByte(hex[c&15])

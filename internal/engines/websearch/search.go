@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
@@ -29,6 +28,12 @@ func (s *Searcher) Search(ctx context.Context, q contracts.SearchQuery) ([]contr
 }
 
 func (s *Searcher) SearchDetailed(ctx context.Context, q contracts.SearchQuery) (contracts.SearchReport, error) {
+	rep, _, err := s.detailed(ctx, q)
+	return rep, err
+}
+
+// Keep the original rows for --read provenance; report only fused hits to callers.
+func (s *Searcher) detailed(ctx context.Context, q contracts.SearchQuery) (contracts.SearchReport, []sourceResult, error) {
 	hits, rows, err := s.search(ctx, q)
 	rep := contracts.SearchReport{Hits: hits}
 	for _, row := range rows {
@@ -37,7 +42,7 @@ func (s *Searcher) SearchDetailed(ctx context.Context, q contracts.SearchQuery) 
 			rep.Warnings = append(rep.Warnings, row.status.ID+": "+row.status.Reason)
 		}
 	}
-	return rep, err
+	return rep, rows, err
 }
 
 type sourceResult struct {
@@ -52,32 +57,22 @@ func (s *Searcher) query(ctx context.Context, engine string, q contracts.SearchQ
 	if engine == "local" {
 		req = s.local(q)
 	}
-	u, _ := url.Parse(req.URL)
-	status := contracts.SourceStatus{ID: req.Source, Status: contracts.SourceOK}
-	if u != nil {
-		status.Origin = u.Scheme + "://" + u.Host
-	}
 	r, err := s.Net.Fetch(ctx, req)
 	if err == nil {
 		err = webpage.CheckResponse(r)
 	}
 	var hits []contracts.SearchHit
+	var reason string
 	if err == nil {
-		hits, status.Reason, err = parse(engine, r)
+		hits, reason, err = parse(engine, r)
 		if err == nil {
 			hits = filter(hits, filterQuery)
 		}
 	}
+	status := req.Status(len(hits), err)
 	status.Ms = time.Since(start).Milliseconds()
-	status.Items = len(hits)
-	if err != nil {
-		status.Status = contracts.SourceFailed
-		if code := contracts.ErrorFrom(err).ExitCode; code == contracts.ExitUpstreamRefused || code == contracts.ExitPolicy {
-			status.Status = contracts.SourceBlocked
-		}
-		status.Reason = err.Error()
-	} else if len(hits) == 0 {
-		status.Status = contracts.SourceEmpty
+	if err == nil {
+		status.Reason = reason
 	}
 	return sourceResult{hits, status, err}
 }
@@ -107,11 +102,9 @@ func (s *Searcher) search(ctx context.Context, q contracts.SearchQuery) ([]contr
 		return nil, nil, contracts.ConfigError("no local search backend", "configure WIRECALL_SEARCH_URL")
 	}
 	rows := make([]sourceResult, len(engines))
-	var wg sync.WaitGroup
-	for i, engine := range engines {
-		wg.Go(func() { rows[i] = s.query(ctx, engine, q, q.Query) })
-	}
-	wg.Wait()
+	contracts.Parallel(len(engines), len(engines), func(i int) {
+		rows[i] = s.query(ctx, engines[i], q, q.Query)
+	})
 	// RSS can silently ignore site:. If DDG challenged the request and
 	// Bing is already selected, try one keyword search on Bing. Always
 	// apply the original host and path constraints to its results.
@@ -152,7 +145,7 @@ func choose(q contracts.SearchQuery) ([]string, error) {
 	}
 	var out []string
 	for _, engine := range engines {
-		e := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(engine)), "index.")
+		e := contracts.IndexName(engine)
 		switch e {
 		case "bing", "ddg", "news", "local":
 		case "wikipedia":
@@ -205,10 +198,10 @@ func sites(query string) []string {
 // Require the requested host/path, not a substring in the title or snippet.
 func filter(hits []contracts.SearchHit, query string) []contracts.SearchHit {
 	domains := sites(query)
+	if len(domains) == 0 {
+		return hits
+	}
 	return slices.DeleteFunc(hits, func(h contracts.SearchHit) bool {
-		if len(domains) == 0 {
-			return false
-		}
 		u, err := url.Parse(h.URL)
 		if err != nil {
 			return true

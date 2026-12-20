@@ -5,6 +5,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -90,9 +91,7 @@ func (a *App) Plan(path []string, in contracts.Input) (contracts.EnginePlan, err
 		return contracts.EnginePlan{}, err
 	}
 	p.Command = spec.Name()
-	if p.MaxRequests == 0 {
-		p.MaxRequests = spec.MaxRequests
-	}
+	p.MaxRequests = cmp.Or(p.MaxRequests, spec.MaxRequests)
 	if p.Targets == nil {
 		p.Targets = []contracts.PlannedAction{}
 	}
@@ -103,15 +102,14 @@ func (a *App) Plan(path []string, in contracts.Input) (contracts.EnginePlan, err
 // Run executes one engine and returns a complete envelope. It never panics.
 func (a *App) Run(ctx context.Context, path []string, in contracts.Input, opts Options) (res contracts.EngineResult) {
 	start := time.Now()
-	command := strings.Join(path, " ")
 	e, err := a.lookup(path)
 	if err != nil {
-		res = contracts.NewResult(command)
+		res = contracts.NewResult(strings.Join(path, " "))
 		res.Fail(err)
 		return res
 	}
 	spec := e.Spec()
-	command = spec.Name()
+	command := spec.Name()
 	warnings := []string{}
 	in = normalize(spec, in, &warnings)
 
@@ -140,18 +138,16 @@ func (a *App) Run(ctx context.Context, path []string, in contracts.Input, opts O
 	var sess Session = denyNet{}
 	if spec.MaxRequests > 0 {
 		if a.Sessions == nil {
-			res = contracts.NewResult(command)
-			res.Fail(errors.New("network transport is not wired (internal/app/session.go)"))
-			return finish(res, command, start, nil, warnings, false)
+			err = errors.New("network transport is not wired (internal/app/session.go)")
+		} else {
+			sess, err = a.Sessions(SessionOptions{Command: command, Spec: spec, Input: in, Config: opts.Config,
+				MaxRequests: maxReq, TraceNet: opts.TraceNet, OnEvent: opts.OnEvent, MCP: opts.MCP})
 		}
-		s, err := a.Sessions(SessionOptions{Command: command, Spec: spec, Input: in, Config: opts.Config,
-			MaxRequests: maxReq, TraceNet: opts.TraceNet, OnEvent: opts.OnEvent, MCP: opts.MCP})
 		if err != nil {
 			res = contracts.NewResult(command)
 			res.Fail(err)
 			return finish(res, command, start, nil, warnings, false)
 		}
-		sess = s
 	}
 	defer sess.Close()
 

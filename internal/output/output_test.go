@@ -163,6 +163,21 @@ func TestProjectFields(t *testing.T) {
 	}
 }
 
+func TestProjectionSharedPaths(t *testing.T) {
+	person := map[string]any{"name": "Ada", "city": "London", "keep": nil, "other": 42}
+	input := map[string]any{"rows": []any{person, map[string]any{"other": 123}, "scalar"}}
+	got := ProjectFields(input, []string{"rows.name,rows.city", "rows.keep", "rows.missing.child"})
+	want := map[string]any{"rows": []any{map[string]any{"name": "Ada", "city": "London", "keep": nil}, nil, nil}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sparse projection = %#v", got)
+	}
+	for _, keys := range []string{"rows.name,rows", "rows,rows.name"} {
+		if got := ProjectFields(input, []string{keys}); !reflect.DeepEqual(got, input) {
+			t.Errorf("parent selection %q lost data: %#v", keys, got)
+		}
+	}
+}
+
 func TestStreamAtomic(t *testing.T) {
 	write := func(path, data string) error {
 		return StreamAtomic(path, func(w io.Writer) error {
@@ -224,6 +239,14 @@ func TestBrowserKeys(t *testing.T) {
 	if len(b.visible) != 2 {
 		t.Fatalf("visible = %d", len(b.visible))
 	}
+	if done, _ := send("/qKjé\x7f\x1b[9~"); done || string(b.filter) != "qKj" || b.noKey {
+		t.Fatal("printable shortcuts should be literal while filtering", string(b.filter))
+	}
+	send("\x15\t\x0e") // clear, stop typing, Ctrl-N
+	if b.cursor != 1 || b.typing || len(b.filter) != 0 {
+		t.Fatal("filter/navigation controls")
+	}
+	send("\x10") // Ctrl-P
 	send("j")
 	if b.cursor != 1 {
 		t.Errorf("j didn't move down")
