@@ -238,6 +238,21 @@ func TestEnrichGraphAndRepositoryFallback(t *testing.T) {
 	}
 }
 
+func TestEnrichChallenge(t *testing.T) {
+	const home = "https://example.com/"
+	const blocked = "<title>Just a moment...</title><h1>Not a company</h1>"
+	f := nettest.New().AddHTML(home, blocked).AddHTML(home+"about", blocked)
+	in := c.Input{Args: map[string]any{"company": "example.com", "include": []string{"overview"}}, Sources: []string{"directed"}}
+	e := Engine{Kind: "enrich"}
+	if r := e.Run(t.Context(), in, f.Env()); r.ExitCode() != c.ExitUpstreamRefused || r.Count != 0 {
+		t.Fatal(r)
+	}
+	f.AddHTML(home+"about", `<meta property="og:site_name" content="Example"><title>Example</title>`)
+	if r := e.Run(t.Context(), in, f.Env()); !r.OK || !r.Partial || r.Items[0].(c.Company).Name != "Example" {
+		t.Fatal(r)
+	}
+}
+
 func TestEnrichSelective(t *testing.T) {
 	f := nettest.New().AddHTML("https://example.com/", `<script type="application/ld+json">{"@type":"Organization","name":"Example","logo":"/logo.png","sameAs":["https://www.linkedin.com/company/example","https://github.com/example"]}</script>`).
 		AddHTML("https://example.com/about", `<script type="application/ld+json">{"@type":"Person","name":"Alex Example","jobTitle":"Designer"}</script>`).

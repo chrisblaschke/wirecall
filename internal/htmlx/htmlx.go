@@ -366,15 +366,6 @@ func collapse(s string) string {
 	return b.String()
 }
 
-func firstNonEmpty(v ...string) string {
-	for _, s := range v {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 func baseURLOf(doc *Node, pageURL string) *url.URL {
 	base, _ := url.Parse(pageURL)
 	return doc.BaseURL(base)

@@ -34,6 +34,26 @@ func TestAudit(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestAuditRefusals(t *testing.T) {
+	const home = "https://example.com/"
+	const blocked = "<title>Just a moment...</title>"
+	f := nettest.New().AddHTML(home+"robots.txt", blocked).AddHTML(home+"sitemap.xml", "<urlset/>")
+	in := c.Input{Args: map[string]any{"url": home}}
+	e := Engine{"audit"}
+	for _, status := range []int{200, 403} {
+		f.AddBody(home, status, "text/html", []byte(blocked))
+		if r := e.Run(t.Context(), in, f.Env()); r.ExitCode() != c.ExitUpstreamRefused || r.Count != 0 {
+			t.Fatal(r)
+		}
+	}
+	f.AddBody(home, 403, "text/html", []byte("<title>Forbidden</title>"))
+	r := e.Run(t.Context(), in, f.Env())
+	if !r.OK || !r.Partial || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "robots.txt") ||
+		!slices.ContainsFunc(r.Items[0].(c.SEOReport).Findings, func(f c.SEOFinding) bool { return f.ID == "content.status" }) {
+		t.Fatal(r)
+	}
+}
+
 func TestResolvePartialFamilies(t *testing.T) {
 	f := nettest.New().AddDNS("A", "a.example", c.DNSAnswer{Records: []string{"192.0.2.1"}}).AddDNSError("AAAA", "a.example", c.PolicyError("unavailable")).AddDNSError("A", "b.example", c.PolicyError("unavailable"))
 	rows := []c.SubdomainRecord{{Name: "a.example"}, {Name: "b.example"}, {Name: "c.example"}}

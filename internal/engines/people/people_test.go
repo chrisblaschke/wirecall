@@ -26,6 +26,24 @@ func TestExamples(t *testing.T) {
 	}
 }
 
+func TestProfileAndAPIRefusals(t *testing.T) {
+	const u = "https://example.org/person"
+	f := nettest.New().AddHTML(u, "<title>Sign in</title><h1>Account</h1>")
+	if got, err := site(t.Context(), f, "directed", u, false); len(got) != 0 || err == nil || c.ErrorFrom(err).ExitCode != c.ExitUpstreamRefused {
+		t.Fatal(got, err)
+	}
+	body := []byte(`{"name":"How to verify you are human with cf-turnstile"}`)
+	f.AddBody(u, 200, "", body)
+	var p c.Person
+	if err := get(t.Context(), f, "api", u, &p); err != nil || p.Name == "" {
+		t.Fatal(p, err)
+	}
+	f.AddResponse("GET", u, &c.HTTPResponse{Body: body, Header: map[string][]string{"Cf-Mitigated": {"challenge"}}})
+	if err := get(t.Context(), f, "api", u, &p); err == nil || c.ErrorFrom(err).ExitCode != c.ExitUpstreamRefused {
+		t.Fatal(err)
+	}
+}
+
 func TestSiteSubjectAndTeamCards(t *testing.T) {
 	const u = "https://example.org/team"
 	f := nettest.New().AddHTML(u, `<h1>李</h1><script type="application/ld+json">{"@graph":[

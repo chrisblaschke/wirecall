@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"html"
 	"net/url"
@@ -34,17 +35,8 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 		d.StatusCode = r.Status
 		return d
 	}
-	match, walled := htmlx.ClassifyHTML(r.Status, r.Header, r.Body)
-	if match.Provider != "" {
-		return &contracts.NetError{
-			Kind:       contracts.ErrChallenge,
-			Status:     r.Status,
-			RetryAfter: retry,
-			Msg:        fmt.Sprintf("challenge_required (%s, HTTP %d)", match.Provider, r.Status),
-		}
-	}
-	if walled {
-		return &contracts.NetError{Kind: contracts.ErrWalled, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
+	if err := CheckHTML(r); err != nil {
+		return err
 	}
 	if r.Status == 403 || r.Status == 202 {
 		return &contracts.NetError{Kind: contracts.ErrChallenge, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("challenge_required (HTTP %d)", r.Status)}
@@ -53,6 +45,23 @@ func CheckResponse(r *contracts.HTTPResponse) error {
 		return &contracts.NetError{Kind: contracts.ErrUnreachable, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
 	}
 	return nil
+}
+
+// CheckHTML detects challenges and sign-in walls without imposing a status policy.
+func CheckHTML(r *contracts.HTTPResponse) error {
+	body := r.Body
+	if r.Get("Content-Type") == "" && json.Valid(body) {
+		body = nil // Inspect challenge headers, not text inside API results.
+	}
+	match, walled := htmlx.ClassifyHTML(r.Status, r.Header, body)
+	if match.Provider == "" && !walled {
+		return nil
+	}
+	retry, _ := strconv.Atoi(r.Get("Retry-After"))
+	if match.Provider != "" {
+		return &contracts.NetError{Kind: contracts.ErrChallenge, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("challenge_required (%s, HTTP %d)", match.Provider, r.Status)}
+	}
+	return &contracts.NetError{Kind: contracts.ErrWalled, Status: r.Status, RetryAfter: retry, Msg: fmt.Sprintf("HTTP %d", r.Status)}
 }
 
 func fetch(ctx context.Context, net contracts.Net, req contracts.HTTPRequest) (*contracts.HTTPResponse, error) {
@@ -97,12 +106,15 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 		}
 		mime = "text/html"
 	}
-	if htmlx.LooksLikeFeed(mime, data) {
+	if htmlx.LooksLikeFeed(mime, data) || (mime == "" || mime == "text/plain") && feedRoot(data) {
 		if feed, ok := htmlx.ParseFeed(data, p.FinalURL, 200); ok {
 			if err := renderFeed(&p, feed); err != nil {
 				return p, err
 			}
 			return finalizePage(p, in)
+		}
+		if mime == "application/rss+xml" || mime == "application/atom+xml" || feedRoot(data) {
+			return p, fmt.Errorf("malformed feed")
 		}
 	}
 	switch {
@@ -123,6 +135,24 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 		return p, fmt.Errorf("unsupported content type %q", mime)
 	}
 	return finalizePage(p, in)
+}
+
+func feedRoot(data []byte) bool {
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(data) == 0 || data[0] != '<' {
+		return false
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if root, ok := tok.(xml.StartElement); ok {
+			name := strings.ToLower(root.Name.Local)
+			return name == "rss" || name == "rdf" || name == "feed"
+		}
+	}
 }
 
 func finalizePage(p contracts.Page, in contracts.Input) (contracts.Page, error) {

@@ -13,6 +13,7 @@ import (
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
 	li "github.com/chrisblaschke/wirecall/internal/engines/linkedin"
+	"github.com/chrisblaschke/wirecall/internal/engines/webpage"
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
 	"github.com/chrisblaschke/wirecall/internal/textx"
 )
@@ -27,6 +28,9 @@ func get(ctx context.Context, net c.Net, src, u string, dst any) error {
 	}
 	if r.Status != 200 {
 		return fmt.Errorf("%s HTTP %d", src, r.Status)
+	}
+	if err := webpage.CheckHTML(r); err != nil {
+		return err
 	}
 	return json.Unmarshal(r.Body, dst)
 }
@@ -145,6 +149,9 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 	}
 	if res.Status != 200 {
 		return nil, fmt.Errorf("profile page HTTP %d", res.Status)
+	}
+	if err := webpage.CheckHTML(res); err != nil {
+		return nil, err
 	}
 	u = cmp.Or(res.FinalURL, u)
 	doc := htmlx.Parse(res.Body, "")

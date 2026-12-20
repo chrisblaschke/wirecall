@@ -40,6 +40,11 @@ func TestYouTube(t *testing.T) {
 	if r.Count != 1 || r.Partial || r.Items[0].(c.SocialPost).Duration != "PT15M" {
 		t.Fatal(r)
 	}
+	f.AddHTML(watch("abc"), `<title>Just a moment...</title><meta itemprop="duration" content="PT90M">`)
+	r = run(t, f, "youtube", map[string]any{"video": "https://youtu.be/abc"})
+	if !r.OK || !r.Partial || r.Count != 1 || r.Items[0].(c.SocialPost).Title != "SQLite" || r.Items[0].(c.SocialPost).Duration != "" {
+		t.Fatal(r)
+	}
 	f.Reset()
 	r = run(t, f, "youtube", map[string]any{"video": "https://example.com/watch?v=abc"})
 	if r.OK || len(f.Requests()) != 0 {

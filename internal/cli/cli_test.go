@@ -64,15 +64,40 @@ func invoke(t *testing.T, e stub, stdin string, want int, argv ...string) (strin
 func TestLookup(t *testing.T) {
 	for target, want := range map[string]string{
 		"https://www.linkedin.com/in/a": "linkedin profile", "linkedin.com/company/b": "linkedin company", "linkedin.com/jobs/view/123": "linkedin job",
+		"example.org/About?Q=A": "web scrape", "Ada/Lovelace": "people find", "name@example.org/about": "people find",
 		"http://linkedin.com.evil.test/in/a": "web scrape", "https://example.org/x@y.org": "web scrape", "info@example.org": "email verify", "stripe.com": "company enrich", "Ada Lovelace": "people find", "Ada Lovelace @ Acme": "people find",
 	} {
-		if got := route(target); got != want {
+		if got, _ := route(target); got != want {
 			t.Errorf("%s: %s want %s", target, got, want)
 		}
 	}
 	out, _ := invoke(t, demo(), "", 0, "lookup", "Ada Lovelace @ Acme", "--compact")
 	if !strings.Contains(out, `"company":"Acme"`) || !strings.Contains(out, `"name":"Ada Lovelace"`) {
 		t.Error(out)
+	}
+}
+
+func TestLookupForwarding(t *testing.T) {
+	plan := func(args ...string) c.EnginePlan {
+		t.Helper()
+		var out, diag bytes.Buffer
+		var p c.EnginePlan
+		argv := append([]string{"lookup", "--dry-run", "--json"}, args...)
+		if run(t.Context(), app.New(), config.Env{}, argv, nil, &out, &diag) != 0 || json.Unmarshal(out.Bytes(), &p) != nil {
+			t.Fatalf("%v: %s %s", argv, out.String(), diag.String())
+		}
+		return p
+	}
+	const target = "example.org/About?Q=Case&next=http://Other.org"
+	if p := plan(target); p.Command != "web scrape" || len(p.Targets) != 1 || p.Targets[0].Target != "https://"+target {
+		t.Fatal(p)
+	}
+	p := plan("--no-smtp", "a@example.org", "--no-pgp", "--no-gravatar")
+	if p.Command != "email verify" || len(p.Targets) == 0 || slices.ContainsFunc(p.Targets, func(a c.PlannedAction) bool { return a.Kind != c.EventDNS }) {
+		t.Fatal(p)
+	}
+	for _, flag := range []string{"--no-smtp", "--no-pgp", "--no-gravatar"} {
+		invoke(t, demo(), "", c.ExitUsage, "lookup", "Ada", flag)
 	}
 }
 

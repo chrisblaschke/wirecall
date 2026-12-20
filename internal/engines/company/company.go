@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/engines/webpage"
 )
 
 type Engine struct{ Kind string }
@@ -218,6 +219,9 @@ func get(ctx context.Context, env c.Env, src, target string) (*c.HTTPResponse, e
 	}
 	if resp.Truncated {
 		return nil, &c.NetError{Kind: c.ErrTooLarge, Msg: src + " response truncated"}
+	}
+	if err := webpage.CheckHTML(resp); err != nil {
+		return nil, err
 	}
 	return resp, nil
 }

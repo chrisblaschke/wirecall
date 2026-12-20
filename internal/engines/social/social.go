@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/engines/webpage"
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
 )
 
@@ -200,6 +201,9 @@ func fetch(ctx context.Context, env c.Env, id, target string) ([]byte, error) {
 	}
 	if resp.Truncated {
 		return nil, &c.NetError{Kind: c.ErrTooLarge, Msg: "truncated " + id + " response"}
+	}
+	if err := webpage.CheckHTML(resp); err != nil {
+		return nil, err
 	}
 	return resp.Body, nil
 }

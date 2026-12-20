@@ -85,7 +85,7 @@ func scan(ctx context.Context, net c.Net, u, name string) page {
 		p.named = append(p.named, address)
 		p.pubs = append(p.pubs, publication{u, "directed", c.MethodJSONLD, address})
 	}
-	htmlx.Sanitize(doc)
+	htmlx.SanitizeKeepFooter(doc)
 	var b strings.Builder
 	b.WriteString(doc.Text())
 	for _, a := range doc.Find("a[href]") {

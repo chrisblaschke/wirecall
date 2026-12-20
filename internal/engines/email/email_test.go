@@ -207,6 +207,23 @@ func TestNamedPublication(t *testing.T) {
 	}
 }
 
+func TestFooterPublication(t *testing.T) {
+	const u = "https://example.org/"
+	f := nettest.New().AddHTML(u, `<footer>alex.smith@example.org <a href="mailto:a.smith@example.org?subject=Hi">Contact</a>
+		<a hidden href="mailto:alex@example.org">Hidden</a><template>asmith@example.org</template>
+		<script>smith@example.org</script><style>alex_smith@example.org</style></footer>`)
+	items := candidates(c.Input{Args: map[string]any{"name": "Alex Smith", "domain": "example.org"}})
+	rank(items, []page{scan(t.Context(), f, u, "Alex Smith")}, nil)
+	for _, item := range items {
+		want := item.Email == "alex.smith@example.org" || item.Email == "a.smith@example.org"
+		if item.Published != want || want && !slices.ContainsFunc(item.Evidence, func(e c.Evidence) bool {
+			return e.Field == "email" && e.Method == c.MethodHTML && e.URL == u
+		}) {
+			t.Fatal(item)
+		}
+	}
+}
+
 func TestPublishedAndInferred(t *testing.T) {
 	f := nettest.New()
 	for _, path := range paths {

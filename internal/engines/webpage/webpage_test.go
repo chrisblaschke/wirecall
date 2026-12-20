@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 
 	"github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/nettest"
 )
 
 func TestParallelClaimsNextFreeIndex(t *testing.T) {
@@ -33,6 +34,24 @@ func TestParallelClaimsNextFreeIndex(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestMalformedFeed(t *testing.T) {
+	const u = "https://example.org/feed"
+	for _, tc := range []struct{ mime, body string }{
+		{"application/rss+xml; charset=UTF-8", "broken"},
+		{"application/atom+xml", "<note/>"},
+		{"application/xml", `<?xml version="1.0"?><!-- feed --><rss><channel>`},
+		{"text/xml", "<feed><title>Example</title></feed>garbage"},
+		{"", "<!-- comment --><feed><title>Example</title>"},
+		{"text/plain", "<rss><channel></rss>"},
+		{"", "<rss><channel>" + strings.Repeat("<item><title>Item</title></item>", 200) + "<item></channel></rss>"},
+	} {
+		f := nettest.New().AddBody(u, 200, tc.mime, []byte(tc.body))
+		if _, err := Read(t.Context(), f, contracts.HTTPRequest{URL: u}, contracts.Input{}); err == nil || !strings.Contains(err.Error(), "malformed feed") {
+			t.Errorf("%s: %v", tc.mime, err)
+		}
+	}
 }
 
 func TestShellTextDoesNotChangeOutput(t *testing.T) {

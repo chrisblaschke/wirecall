@@ -84,7 +84,12 @@ func (cmd *command) dispatch(argv []string) error {
 		spec := c.EngineSpec{
 			Path:    []string{"lookup"},
 			Summary: "Route a LinkedIn URL, email, web URL, domain or name to a research command.",
-			Args:    []c.ArgSpec{{Name: "target", Kind: c.ArgString, Positional: true, Required: true, Variadic: true, Help: "Public research target"}},
+			Args: []c.ArgSpec{
+				{Name: "target", Kind: c.ArgString, Positional: true, Required: true, Variadic: true, Help: "Public research target"},
+				{Name: "no-smtp", Kind: c.ArgBool, Help: "Email only: skip recipient probes"},
+				{Name: "no-pgp", Kind: c.ArgBool, Help: "Email only: skip OpenPGP lookup"},
+				{Name: "no-gravatar", Kind: c.ArgBool, Help: "Email only: skip Gravatar lookup"},
+			},
 		}
 		return cmd.research(spec, slices.Concat(prefix, argv[1:]))
 	}
@@ -262,15 +267,18 @@ func (cmd *command) resolve(spec c.EngineSpec, pos []string) (c.EngineSpec, c.In
 	if err != nil || spec.Name() != "lookup" {
 		return spec, in, err
 	}
-	target := strings.TrimSpace(in.String("target"))
-	path := route(target)
+	path, target := route(strings.TrimSpace(in.String("target")))
+	delete(in.Args, "target")
+	if path != "email verify" && len(in.Args) != 0 {
+		return spec, in, c.UsageError("--no-smtp, --no-pgp and --no-gravatar require an email target")
+	}
 	e, ok := cmd.app.Registry.Lookup(strings.Fields(path))
 	if !ok {
 		return spec, in, c.UsageError(path + " is unavailable")
 	}
 	spec = e.Spec()
 	local := *f
-	local.values = map[string]any{}
+	local.values = in.Args
 	pos = []string{target}
 	if path == "people find" {
 		if name, company, ok := strings.Cut(target, " @ "); ok {
@@ -282,19 +290,22 @@ func (cmd *command) resolve(spec c.EngineSpec, pos []string) (c.EngineSpec, c.In
 	return spec, in, err
 }
 
-func route(s string) string {
+func route(s string) (path, target string) {
 	if p := args.LinkedInRoute(s); p != "" {
-		return "linkedin " + p
+		return "linkedin " + p, s
 	}
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
-		return "web scrape"
+		return "web scrape", s
+	}
+	if host, _, ok := strings.Cut(lower, "/"); ok && !strings.HasPrefix(host, "*.") && c.ValidFixedOrigin("https://"+host) {
+		return "web scrape", "https://" + s
 	}
 	if name, domain, ok := strings.Cut(lower, "@"); ok && name != "" && !strings.ContainsAny(name, " /") && c.ValidFixedOrigin("https://"+domain) {
-		return "email verify"
+		return "email verify", s
 	}
 	if c.ValidFixedOrigin("https://" + lower) {
-		return "company enrich"
+		return "company enrich", s
 	}
-	return "people find"
+	return "people find", s
 }

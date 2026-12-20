@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	c "github.com/chrisblaschke/wirecall/internal/contracts"
+	"github.com/chrisblaschke/wirecall/internal/engines/webpage"
 	"github.com/chrisblaschke/wirecall/internal/htmlx"
 )
 
@@ -75,6 +76,9 @@ func audit(ctx context.Context, env c.Env, in c.Input, p c.EnginePlan, r *c.Engi
 		}
 		wg.Go(func() {
 			pages[i], errs[i] = env.Net.Fetch(ctx, c.HTTPRequest{Method: t.Method, Source: t.Source, URL: t.Target})
+			if errs[i] == nil {
+				errs[i] = webpage.CheckHTML(pages[i])
+			}
 		})
 	}
 	wg.Wait()
