@@ -192,6 +192,9 @@ func fetch(ctx context.Context, env c.Env, id, target string) ([]byte, error) {
 	if resp.Status == 404 {
 		return nil, c.NotFoundError(id + ": not found")
 	}
+	if err := webpage.CheckHTML(resp); err != nil {
+		return nil, err
+	}
 	if resp.Status >= 400 {
 		msg := fmt.Sprintf("%s: HTTP %d", id, resp.Status)
 		if slices.Contains([]int{401, 403, 429}, resp.Status) {
@@ -201,9 +204,6 @@ func fetch(ctx context.Context, env c.Env, id, target string) ([]byte, error) {
 	}
 	if resp.Truncated {
 		return nil, &c.NetError{Kind: c.ErrTooLarge, Msg: "truncated " + id + " response"}
-	}
-	if err := webpage.CheckHTML(resp); err != nil {
-		return nil, err
 	}
 	return resp.Body, nil
 }

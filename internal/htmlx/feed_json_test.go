@@ -80,3 +80,16 @@ func TestFeedPermalinksAndBases(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRefKeepsRicherInlineObject(t *testing.T) {
+	doc := Parse([]byte(`<script type="application/ld+json">{"@graph":[
+		{"@id":"https://example.org/#logo"},
+		{"@type":"Organization","name":"Acme","logo":{"@id":"https://example.org/#logo","@type":"ImageObject","url":"https://example.org/logo.png"}}
+	]}</script>`), "")
+	g := Entities(doc)
+	org := g.Select("https://example.org", "Acme", "Organization")
+	resolved, ok := g.ResolveRef(org["logo"]).(map[string]any)
+	if !ok || resolved["url"] != "https://example.org/logo.png" {
+		t.Fatalf("expected richer inline logo to be preserved, got %#v", resolved)
+	}
+}

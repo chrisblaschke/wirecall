@@ -283,3 +283,18 @@ func TestFindSurfacesPartialIndexWarnings(t *testing.T) {
 		t.Fatalf("expected per-engine sources and ddg warning, got sources=%+v warnings=%+v", r.Sources, r.Warnings)
 	}
 }
+
+func TestSiteChallengeOnErrorStatus(t *testing.T) {
+	cf := []byte(`<html><head><title>Just a moment...</title></head><body>Checking if the site connection is secure /cdn-cgi/challenge-platform</body></html>`)
+	for _, status := range []int{403, 503} {
+		f := nettest.New().AddBody("https://example.org/jane", status, "text/html", cf)
+		in := c.Input{Args: map[string]any{"target": "https://example.org/jane"}}
+		r := (Engine{Kind: "enrich"}).Run(t.Context(), in, f.Env())
+		if r.OK || r.ExitCode() != c.ExitUpstreamRefused {
+			t.Fatalf("status %d: expected ExitUpstreamRefused, got %+v", status, r)
+		}
+		if len(r.Sources) == 0 || r.Sources[0].Status != c.SourceBlocked {
+			t.Fatalf("status %d: expected SourceBlocked, got %+v", status, r.Sources)
+		}
+	}
+}

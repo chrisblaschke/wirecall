@@ -198,6 +198,9 @@ func TestSourceFailuresKeepPartialEvidence(t *testing.T) {
 			t.Errorf("status for %d items, %v: %+v", tc.count, tc.err, status)
 		}
 	}
+	if status := (HTTPRequest{Source: "x", URL: ""}).Status(0, nil); status.Origin != "" {
+		t.Fatalf("empty URL must not set bogus origin, got %+v", status)
+	}
 	r := NewResult("search")
 	if last := r.WarnErrors(nil, blocked, nil, failed, nil); last != failed || !r.OK || !r.Partial || strings.Join(r.Warnings, ";") != blocked.Error()+";"+failed.Error() {
 		t.Fatal("warning order or partial status lost", r, last)

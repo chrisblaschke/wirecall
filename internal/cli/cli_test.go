@@ -187,3 +187,11 @@ func TestOutputFile(t *testing.T) {
 		t.Error(out, string(b), err)
 	}
 }
+
+func TestRouteRejectsWildcardHosts(t *testing.T) {
+	for _, raw := range []string{"*.example.com", "alice@*.example.com", "*.example.com/about"} {
+		if path, _ := route(raw); path != "people find" {
+			t.Errorf("route(%q) = %q, want people find", raw, path)
+		}
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"html"
 	"net/url"
@@ -106,14 +105,22 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 		}
 		mime = "text/html"
 	}
-	if htmlx.LooksLikeFeed(mime, data) || (mime == "" || mime == "text/plain") && feedRoot(data) {
+	var feedRootChecked, isFeedRoot bool
+	checkFeedRoot := func() bool {
+		if !feedRootChecked {
+			feedRootChecked = true
+			isFeedRoot = htmlx.HasFeedRoot(data)
+		}
+		return isFeedRoot
+	}
+	if htmlx.LooksLikeFeed(mime, data) || (mime == "" || mime == "text/plain") && checkFeedRoot() {
 		if feed, ok := htmlx.ParseFeed(data, p.FinalURL, 200); ok {
 			if err := renderFeed(&p, feed); err != nil {
 				return p, err
 			}
 			return finalizePage(p, in)
 		}
-		if mime == "application/rss+xml" || mime == "application/atom+xml" || feedRoot(data) {
+		if mime == "application/rss+xml" || mime == "application/atom+xml" || mime == "application/rdf+xml" || checkFeedRoot() {
 			return p, fmt.Errorf("malformed feed")
 		}
 	}
@@ -135,24 +142,6 @@ func Read(ctx context.Context, net contracts.Net, req contracts.HTTPRequest, in 
 		return p, fmt.Errorf("unsupported content type %q", mime)
 	}
 	return finalizePage(p, in)
-}
-
-func feedRoot(data []byte) bool {
-	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	if len(data) == 0 || data[0] != '<' {
-		return false
-	}
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		if root, ok := tok.(xml.StartElement); ok {
-			name := strings.ToLower(root.Name.Local)
-			return name == "rss" || name == "rdf" || name == "feed"
-		}
-	}
 }
 
 func finalizePage(p contracts.Page, in contracts.Input) (contracts.Page, error) {

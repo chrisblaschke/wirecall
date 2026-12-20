@@ -298,13 +298,14 @@ func route(s string) (path, target string) {
 	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
 		return "web scrape", s
 	}
-	if host, _, ok := strings.Cut(lower, "/"); ok && !strings.HasPrefix(host, "*.") && c.ValidFixedOrigin("https://"+host) {
+	validHost := func(h string) bool { return !strings.HasPrefix(h, "*.") && c.ValidFixedOrigin("https://"+h) }
+	if host, _, ok := strings.Cut(lower, "/"); ok && validHost(host) {
 		return "web scrape", "https://" + s
 	}
-	if name, domain, ok := strings.Cut(lower, "@"); ok && name != "" && !strings.ContainsAny(name, " /") && c.ValidFixedOrigin("https://"+domain) {
+	if name, domain, ok := strings.Cut(lower, "@"); ok && name != "" && !strings.ContainsAny(name, " /") && validHost(domain) {
 		return "email verify", s
 	}
-	if c.ValidFixedOrigin("https://" + lower) {
+	if validHost(lower) {
 		return "company enrich", s
 	}
 	return "people find", s

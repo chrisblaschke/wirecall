@@ -210,6 +210,9 @@ func get(ctx context.Context, env c.Env, src, target string) (*c.HTTPResponse, e
 	if resp.Status == 404 {
 		return nil, c.NotFoundError(src + ": not found")
 	}
+	if err := webpage.CheckHTML(resp); err != nil {
+		return nil, err
+	}
 	if resp.Status >= 400 {
 		msg := fmt.Sprintf("%s: HTTP %d", src, resp.Status)
 		if resp.Status == 403 || resp.Status == 429 || resp.Status == 999 {
@@ -219,9 +222,6 @@ func get(ctx context.Context, env c.Env, src, target string) (*c.HTTPResponse, e
 	}
 	if resp.Truncated {
 		return nil, &c.NetError{Kind: c.ErrTooLarge, Msg: src + " response truncated"}
-	}
-	if err := webpage.CheckHTML(resp); err != nil {
-		return nil, err
 	}
 	return resp, nil
 }

@@ -26,11 +26,11 @@ func get(ctx context.Context, net c.Net, src, u string, dst any) error {
 	if r.Status == 404 {
 		return c.NotFoundError("public record not found")
 	}
-	if r.Status != 200 {
-		return fmt.Errorf("%s HTTP %d", src, r.Status)
-	}
 	if err := webpage.CheckHTML(r); err != nil {
 		return err
+	}
+	if r.Status != 200 {
+		return fmt.Errorf("%s HTTP %d", src, r.Status)
 	}
 	return json.Unmarshal(r.Body, dst)
 }
@@ -147,11 +147,13 @@ func site(ctx context.Context, net c.Net, src, u string, team bool) ([]c.Person,
 	if err != nil {
 		return nil, err
 	}
+	if res.Status != 404 {
+		if err := webpage.CheckHTML(res); err != nil {
+			return nil, err
+		}
+	}
 	if res.Status != 200 {
 		return nil, fmt.Errorf("profile page HTTP %d", res.Status)
-	}
-	if err := webpage.CheckHTML(res); err != nil {
-		return nil, err
 	}
 	u = cmp.Or(res.FinalURL, u)
 	doc := htmlx.Parse(res.Body, "")

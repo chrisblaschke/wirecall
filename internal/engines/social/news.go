@@ -28,7 +28,6 @@ func newsPosts(ctx context.Context, env c.Env, in c.Input, targets []c.PlannedAc
 		status := c.NewSourceStatus(targets[i].Source, len(b.posts), b.err)
 		if b.err != nil {
 			failed = b.err
-			status.Status = c.SourceFailed
 			r.Warn(status.ID+": "+status.Reason, true)
 		} else {
 			successes++

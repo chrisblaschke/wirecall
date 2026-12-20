@@ -50,6 +50,31 @@ func LooksLikeFeed(mime string, data []byte) bool {
 		strings.HasPrefix(prefix, "<rdf:rdf")
 }
 
+// HasFeedRoot reports whether data starts with an RSS, RDF, or Atom root
+// element, tolerating non-UTF-8 XML declarations via feedCharsetReader.
+func HasFeedRoot(data []byte) bool {
+	if len(data) == 0 || len(data) > maxFeedBytes {
+		return false
+	}
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(data) == 0 || data[0] != '<' {
+		return false
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Entity = xml.HTMLEntity
+	dec.CharsetReader = feedCharsetReader
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if root, ok := tok.(xml.StartElement); ok {
+			name := strings.ToLower(root.Name.Local)
+			return name == "rss" || name == "rdf" || name == "feed"
+		}
+	}
+}
+
 // ParseFeed parses RSS 2.0 (<rss>), RSS 1.0/RDF (<rdf:RDF>), or Atom (<feed>)
 // XML into a structured Feed. Non-feed XML and malformed XML return ok=false
 // so callers can fall back cleanly.

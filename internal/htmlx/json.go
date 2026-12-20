@@ -119,7 +119,9 @@ func Entities(doc *Node) LDGraph {
 // ResolveRef follows a single local edge. Inline objects and literals pass through.
 func (g LDGraph) ResolveRef(v any) any {
 	if ref := g.ids[ldID(v)]; ref != nil {
-		return ref
+		if m, ok := v.(map[string]any); !ok || len(ref) > len(m) {
+			return ref
+		}
 	}
 	return v
 }

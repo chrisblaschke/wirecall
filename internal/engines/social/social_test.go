@@ -1,6 +1,7 @@
 package social
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -103,5 +104,27 @@ func TestHNAndBluesky(t *testing.T) {
 	r = run(t, f, "bluesky", map[string]any{"query": "sqlite"})
 	if r.OK || r.ExitCode() != c.ExitUpstreamRefused || len(r.Warnings) == 0 {
 		t.Fatal(r)
+	}
+}
+
+func TestNewsBlockedStatusAndErrorChallenge(t *testing.T) {
+	cf := []byte(`<html><head><title>Just a moment...</title></head><body>Checking if the site connection is secure /cdn-cgi/challenge-platform</body></html>`)
+	for _, status := range []int{403, 503} {
+		f := nettest.New().AddBody("https://example.org/feed", status, "text/html", cf)
+		_, err := fetch(t.Context(), f.Env(), "news", "https://example.org/feed")
+		var ne *c.NetError
+		if !errors.As(err, &ne) || ne.Kind != c.ErrChallenge || ne.Status != status {
+			t.Fatalf("status %d: expected ErrChallenge, got %v", status, err)
+		}
+	}
+	f := nettest.New().
+		AddBody(gnews+"/rss/search?ceid=US%3Aen&gl=US&hl=en-US&q=sqlite+when%3A24h", 503, "text/html", cf).
+		AddJSON(gdelt+"/api/v2/doc/doc?format=json&maxrecords=20&mode=artlist&query=sqlite&timespan=24h", `{"articles":[{"url":"https://example.org/1","title":"SQLite 4","domain":"example.org"}]}`)
+	r := run(t, f, "news", map[string]any{"query": "sqlite"})
+	if !r.OK || !r.Partial || r.Count != 1 {
+		t.Fatalf("expected partial news ok, got %+v", r)
+	}
+	if len(r.Sources) != 2 || r.Sources[0].Status != c.SourceBlocked {
+		t.Fatalf("expected blocked status for challenged news feed, got %+v", r.Sources)
 	}
 }

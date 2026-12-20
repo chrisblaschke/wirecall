@@ -41,7 +41,9 @@ func TestMalformedFeed(t *testing.T) {
 	for _, tc := range []struct{ mime, body string }{
 		{"application/rss+xml; charset=UTF-8", "broken"},
 		{"application/atom+xml", "<note/>"},
+		{"application/rdf+xml", "<rdf:RDF"},
 		{"application/xml", `<?xml version="1.0"?><!-- feed --><rss><channel>`},
+		{"text/xml", `<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel>`},
 		{"text/xml", "<feed><title>Example</title></feed>garbage"},
 		{"", "<!-- comment --><feed><title>Example</title>"},
 		{"text/plain", "<rss><channel></rss>"},
@@ -51,6 +53,12 @@ func TestMalformedFeed(t *testing.T) {
 		if _, err := Read(t.Context(), f, contracts.HTTPRequest{URL: u}, contracts.Input{}); err == nil || !strings.Contains(err.Error(), "malformed feed") {
 			t.Errorf("%s: %v", tc.mime, err)
 		}
+	}
+	isoFeed := []byte(`<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><title>Cafe</title><item><title>Hello</title><link>https://example.org/1</link></item></channel></rss>`)
+	f := nettest.New().AddBody(u, 200, "text/plain", isoFeed)
+	p, err := Read(t.Context(), f, contracts.HTTPRequest{URL: u}, contracts.Input{})
+	if err != nil || p.Title != "Cafe" || len(p.Links) != 1 || !strings.Contains(p.Content, "Hello") {
+		t.Fatalf("expected ISO-8859-1 text/plain feed to parse, got %+v err=%v", p, err)
 	}
 }
 

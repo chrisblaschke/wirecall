@@ -2,6 +2,7 @@ package company
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -320,6 +321,18 @@ func TestGLEIF(t *testing.T) {
 		r := run(t, f, "filings", map[string]any{"query": q, "registry": "gleif"})
 		if r.Count != 1 || r.Items[0].(c.FilingRecord).LEI != id || r.Items[0].(c.FilingRecord).Company != "Example" {
 			t.Fatal(r)
+		}
+	}
+}
+
+func TestGetChallengeOnErrorStatus(t *testing.T) {
+	cf := []byte(`<html><head><title>Just a moment...</title></head><body>Checking if the site connection is secure /cdn-cgi/challenge-platform</body></html>`)
+	for _, status := range []int{403, 503} {
+		f := nettest.New().AddBody("https://example.org/", status, "text/html", cf)
+		_, err := get(t.Context(), f.Env(), "directed", "https://example.org/")
+		var ne *c.NetError
+		if !errors.As(err, &ne) || ne.Kind != c.ErrChallenge || ne.Status != status {
+			t.Fatalf("status %d: expected ErrChallenge, got %v", status, err)
 		}
 	}
 }

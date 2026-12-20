@@ -59,7 +59,7 @@ func NewSourceStatus(id string, count int, err error) SourceStatus {
 // Status attributes a web result to the requested origin, not a redirect.
 func (req HTTPRequest) Status(count int, err error) SourceStatus {
 	s := NewSourceStatus(req.Source, count, err)
-	if u, _ := url.Parse(req.URL); u != nil {
+	if u, err := url.Parse(req.URL); err == nil && u.Scheme != "" && u.Host != "" {
 		s.Origin = u.Scheme + "://" + u.Host
 	}
 	return s
