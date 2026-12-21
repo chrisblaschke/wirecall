@@ -24,10 +24,10 @@ CGO_ENABLED=0 go build -trimpath -o wirecall ./cmd/wirecall
 
 Put the binary on your `PATH`, or substitute `./wirecall` in the examples below.
 
-Once **v0.3.0 is tagged**, install the pinned version:
+Once **v0.4.0 is tagged**, install the pinned version:
 
 ```sh
-CGO_ENABLED=0 go install github.com/chrisblaschke/wirecall/cmd/wirecall@v0.3.0
+CGO_ENABLED=0 go install github.com/chrisblaschke/wirecall/cmd/wirecall@v0.4.0
 ```
 
 Once [release assets](https://github.com/chrisblaschke/wirecall/releases) are published, verify the archive **before extracting it**. Example for Linux x86-64, in an empty directory:
@@ -35,7 +35,7 @@ Once [release assets](https://github.com/chrisblaschke/wirecall/releases) are pu
 ```sh
 repo=chrisblaschke/wirecall
 archive=wirecall_linux_amd64.tar.gz
-gh release download v0.3.0 -R "$repo" -p "$archive" -p checksums.txt &&
+gh release download v0.4.0 -R "$repo" -p "$archive" -p checksums.txt &&
 gh attestation verify "$archive" --repo "$repo" &&
 grep -F "  $archive" checksums.txt | sha256sum -c - &&
 tar -xzf "$archive"

@@ -6,12 +6,12 @@ die() {
   exit 1
 }
 
-version=v0.3.0
+version=v0.4.0
 case $# in
   0) ;;
-  2) [ "$1" = --version ] || die 'usage: install.sh [--version v0.3.0|latest]'
+  2) [ "$1" = --version ] || die 'usage: install.sh [--version v0.4.0|latest]'
      version=$2 ;;
-  *) die 'usage: install.sh [--version v0.3.0|latest]' ;;
+  *) die 'usage: install.sh [--version v0.4.0|latest]' ;;
 esac
 base=https://github.com/chrisblaschke/wirecall/releases
 if [ "$version" = latest ]; then
@@ -23,7 +23,7 @@ else
   version=v${version#v}
   case "$version" in
     v[0-9]*) base=$base/download/$version ;;
-    *) die 'expected a version such as v0.3.0' ;;
+    *) die 'expected a version such as v0.4.0' ;;
   esac
 fi
 

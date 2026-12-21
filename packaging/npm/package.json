@@ -1,6 +1,6 @@
 {
   "name": "wirecall",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Run wirecall with the native binary for your platform.",
   "license": "MIT",
   "repository": {
@@ -13,11 +13,11 @@
     "wirecall": "bin/wirecall.js"
   },
   "optionalDependencies": {
-    "@wirecall-cli/linux-x64": "0.3.0",
-    "@wirecall-cli/linux-arm64": "0.3.0",
-    "@wirecall-cli/darwin-arm64": "0.3.0",
-    "@wirecall-cli/darwin-x64": "0.3.0",
-    "@wirecall-cli/win32-x64": "0.3.0",
-    "@wirecall-cli/win32-arm64": "0.3.0"
+    "@wirecall-cli/linux-x64": "0.4.0",
+    "@wirecall-cli/linux-arm64": "0.4.0",
+    "@wirecall-cli/darwin-arm64": "0.4.0",
+    "@wirecall-cli/darwin-x64": "0.4.0",
+    "@wirecall-cli/win32-x64": "0.4.0",
+    "@wirecall-cli/win32-arm64": "0.4.0"
   }
 }
