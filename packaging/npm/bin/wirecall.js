@@ -18,7 +18,7 @@ if (optionalDependencies[pkg]) {
 
 if (!binary) {
   console.error(`Missing native binary for ${pkg}@${version}.
-Install with Go once v${version} is available:
+Install with Go:
   go install github.com/chrisblaschke/wirecall/cmd/wirecall@v${version}
 Or download the archive for your platform from https://github.com/chrisblaschke/wirecall/releases
 and verify it against checksums.txt before extracting it.`);

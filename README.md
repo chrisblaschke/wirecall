@@ -24,13 +24,13 @@ CGO_ENABLED=0 go build -trimpath -o wirecall ./cmd/wirecall
 
 Put the binary on your `PATH`, or substitute `./wirecall` in the examples below.
 
-Once **v0.4.0 is tagged**, install the pinned version:
+Or install a pinned release with Go:
 
 ```sh
 CGO_ENABLED=0 go install github.com/chrisblaschke/wirecall/cmd/wirecall@v0.4.0
 ```
 
-Once [release assets](https://github.com/chrisblaschke/wirecall/releases) are published, verify the archive **before extracting it**. Example for Linux x86-64, in an empty directory:
+For [prebuilt binaries](https://github.com/chrisblaschke/wirecall/releases), verify the archive **before extracting it**. Example for Linux x86-64, in an empty directory:
 
 ```sh
 repo=chrisblaschke/wirecall
