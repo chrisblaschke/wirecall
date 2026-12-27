@@ -198,8 +198,9 @@ func jobs(ctx context.Context, env c.Env, in c.Input, r *c.EngineResult) {
 			if ats == "auto" && b.id != "linkedin" && b.id != "hn" && c.ErrorFrom(b.err).Code == c.CodeNotFound {
 				status.Status = c.SourceSkipped
 			} else {
-				status.Status = c.SourceFailed
-				failed = b.err
+				if status.Status == c.SourceBlocked || failed == nil {
+					failed = b.err
+				}
 				r.Warn(b.id+": "+status.Reason, true)
 			}
 		} else {

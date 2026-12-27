@@ -45,6 +45,25 @@ func TestPublicBoards(t *testing.T) {
 		})
 	}
 }
+
+func TestJobsBlockedSource(t *testing.T) {
+	f := nettest.New().AddBody(boardURL("lever", "acme"), 429, "", nil).
+		AddBody(boardURL("ashby", "acme"), 500, "", nil)
+	e := Engine{Kind: "jobs"}
+	in := c.Input{Args: map[string]any{"company": "acme"}, Sources: []string{"lever", "ashby"}}
+	r := e.Run(t.Context(), in, f.Env())
+	if r.ExitCode() != c.ExitUpstreamRefused || !r.Partial || len(r.Sources) != 2 ||
+		r.Sources[0].Status != c.SourceBlocked || r.Sources[1].Status != c.SourceFailed {
+		t.Fatal(r)
+	}
+	f.AddJSON(boardURL("ashby", "acme"), `{"jobs":[]}`)
+	r = e.Run(t.Context(), in, f.Env())
+	if !r.OK || !r.Partial || len(r.Sources) != 2 ||
+		r.Sources[0].Status != c.SourceBlocked || r.Sources[1].Status != c.SourceEmpty {
+		t.Fatal(r)
+	}
+}
+
 func TestAutoBoardMissIsNotFailure(t *testing.T) {
 	f := nettest.New().AddBody(boardURL("lever", "acme"), 404, "", nil).
 		AddJSON(boardURL("ashby", "acme"), `{"jobs":[{"title":"Design","jobUrl":"https://example.org/job"}]}`)
