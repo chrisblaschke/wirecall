@@ -17,6 +17,8 @@ wirecall api inspect wikipedia.summary
 
 Direct public `linkedin` requests use a standard desktop Chrome `User-Agent` with no cookies or `Referer`. Wirecall immediately stops direct LinkedIn requests on HTTP 429 or 999. It does not bypass sign-in walls or challenges.
 
+When you pass multiple targets to one `linkedin profile` or `linkedin company` command, Wirecall checks them in order. If LinkedIn refuses a request, Wirecall keeps earlier results and skips the remaining targets. It can still consult selected indirect sources for the refused target unless you pass `--no-fallback`.
+
 | Command | Potential sources and inputs | Interpretation |
 |---|---|---|
 | `linkedin profile`, `company`, `search`, `job`, `jobs` | LinkedIn public pages and guest jobs, Wikidata and web indexes. Slugs, job IDs, company domains, names, keywords and filters. | Sign-in walls, challenges and stale snippets are common. Guest search is not a complete jobs feed. |

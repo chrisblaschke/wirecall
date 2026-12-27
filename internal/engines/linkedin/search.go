@@ -226,9 +226,12 @@ func resolve(ctx context.Context, in c.Input, env c.Env, target string, r *c.Eng
 	return "", c.Company{}
 }
 
+// Return the direct lookup error even if indirect sources supply a result:
+// a successful fallback must not hide a refusal from the next lookup.
 func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, r *c.EngineResult) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		r.Warn(err.Error(), true)
+		return err
 	}
 	src, path, group := Profile, "in", "people"
 	u := canonical(target, path)
@@ -267,7 +270,7 @@ func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, 
 		err = c.NotFoundError("no direct LinkedIn page resolved or selected")
 	}
 	r.Warn(err.Error(), true)
-	if !in.Bool("no-fallback", false) && c.ErrorFrom(err).ExitCode != c.ExitPolicy {
+	if ctx.Err() == nil && !in.Bool("no-fallback", false) && c.ErrorFrom(err).ExitCode != c.ExitPolicy {
 		query := target
 		if u != "" {
 			query = strings.TrimPrefix(u, origin+"/"+path+"/")
@@ -275,44 +278,36 @@ func lookupOne(ctx context.Context, in c.Input, env c.Env, kind, target string, 
 		a := references(ctx, in, env, group, query, u, r)
 		if len(a.people) > 0 {
 			r.Add(a.people[0])
-			return nil
-		}
-		if resolved.LinkedInURL != "" {
+		} else if resolved.LinkedInURL != "" {
 			if len(a.companies) > 0 {
 				mergeCompany(&resolved, a.companies[0])
 			}
 			r.Add(resolved)
-			return nil
-		}
-		if len(a.companies) > 0 && (u != "" || strings.EqualFold(a.companies[0].Name, target)) {
+		} else if len(a.companies) > 0 && (u != "" || strings.EqualFold(a.companies[0].Name, target)) {
 			r.Add(a.companies[0])
-			return nil
 		}
 	}
 	return err
 }
 
 func lookup(ctx context.Context, in c.Input, env c.Env, kind string, r *c.EngineResult) {
+	// Do not queue another LinkedIn request until we know the previous
+	// target wasn't refused. Resolution and fallback still fan out per target.
 	targets := in.List("target")
-	if len(targets) == 1 {
-		if err := lookupOne(ctx, in, env, kind, targets[0], r); err != nil && r.Count == 0 {
-			r.Fail(err)
-		}
-		return
-	}
-	subs := make([]c.EngineResult, len(targets))
-	errs := make([]error, len(targets))
-	c.Parallel(len(targets), 4, func(i int) {
-		subs[i] = c.NewResult(r.Command)
-		errs[i] = lookupOne(ctx, in, env, kind, targets[i], &subs[i])
-	})
 	var failed error
-	for i, sub := range subs {
-		r.Add(sub.Items...)
-		r.Sources = append(r.Sources, sub.Sources...)
-		r.Warnings = append(r.Warnings, sub.Warnings...)
-		r.Partial = r.Partial || sub.Partial
-		failed = cmp.Or(errs[i], failed)
+	for i, target := range targets {
+		err := lookupOne(ctx, in, env, kind, target, r)
+		if err == nil {
+			continue
+		}
+		failed = err
+		code := c.ErrorFrom(err).ExitCode
+		if code == c.ExitUpstreamRefused || code == c.ExitPolicy || ctx.Err() != nil {
+			if i+1 < len(targets) {
+				r.Warn("LinkedIn lookup stopped; remaining targets skipped", true)
+			}
+			break
+		}
 	}
 	if r.Count == 0 {
 		r.Fail(failed)

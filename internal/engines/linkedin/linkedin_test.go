@@ -106,6 +106,50 @@ func TestRefusal(t *testing.T) {
 	}
 }
 
+func TestLookupStopsOnRefusal(t *testing.T) {
+	for _, tt := range []struct {
+		kind, path string
+		status     int
+		fallback   bool
+	}{
+		{"profile", "in", 429, false},
+		{"company", "company", 999, true},
+	} {
+		base := origin + "/" + tt.path + "/"
+		f := nettest.New().AddBody(base+"first", tt.status, "", nil).
+			AddHTML(base+"second", "<h1>Second</h1>")
+		in := c.Input{Args: map[string]any{"target": []string{"first", "second"}, "no-fallback": !tt.fallback}}
+		if tt.fallback {
+			in.Sources = []string{company.ID, "index.ddg"}
+			f.AddSearch("site:linkedin.com/company/first", c.SearchHit{URL: base + "first", Title: "First | LinkedIn", Engine: "ddg"})
+		}
+		r := (Engine{Kind: tt.kind}).Run(t.Context(), in, f.Env())
+		if !slices.Equal(f.URLs(), []string{"GET " + base + "first"}) || !r.Partial || len(r.Warnings) == 0 {
+			t.Errorf("%s: calls %v, result %+v", tt.kind, f.URLs(), r)
+		}
+		if tt.fallback {
+			if !r.OK || r.Count != 1 || r.Items[0].(c.Company).Name != "First" {
+				t.Fatal(r)
+			}
+		} else if r.ExitCode() != c.ExitUpstreamRefused {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestLookupKeepsResultsBeforeRefusal(t *testing.T) {
+	base := origin + "/in/"
+	f := nettest.New().AddBody(base+"missing", 404, "", nil).
+		AddHTML(base+"found", "<h1>Found</h1>").
+		AddBody(base+"blocked", 403, "", nil)
+	in := c.Input{Args: map[string]any{"target": []string{"missing", "found", "blocked", "later"}, "no-fallback": true}}
+	r := (Engine{Kind: "profile"}).Run(t.Context(), in, f.Env())
+	if !r.OK || !r.Partial || r.Count != 1 || r.Items[0].(c.Person).Name != "Found" ||
+		!slices.Equal(f.URLs(), []string{"GET " + base + "missing", "GET " + base + "found", "GET " + base + "blocked"}) {
+		t.Fatal(r, f.URLs())
+	}
+}
+
 func wikiFixture(ctx context.Context, r c.HTTPRequest) (*c.HTTPResponse, error) {
 	if r.Source != "wikidata" {
 		return nil, nil
