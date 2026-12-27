@@ -938,16 +938,27 @@ func TestFlightIsolation(t *testing.T) {
 		io.WriteString(w, "ok")
 	}))
 	defer srv.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock() // Release the handler before Close waits for it, even on a failed assertion.
 	sp := spec(contracts.DirectedSpec{}, "https://example.com")
 	sp.Sources = append(sp.Sources, contracts.SourceSpec{ID: "other", Origins: []string{"https://example.com"}, Sends: []string{"q"}})
 	s := session(t, sp, "", srv, publicIP)
 	req := contracts.HTTPRequest{Source: "src", URL: "https://example.com/slow"}
-	ctxA, cancelA := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctxA, cancelA := context.WithCancel(ctx)
+	defer cancelA()
 	errA := make(chan error, 1)
 	go func() { _, err := s.Fetch(ctxA, req); errA <- err }()
-	<-arrived
+	select {
+	case <-arrived:
+	case err := <-errA:
+		t.Fatalf("first fetch ended before reaching the handler: %v", err)
+	case <-ctx.Done():
+		t.Fatal("first fetch never reached the handler")
+	}
 	errB := make(chan error, 1)
-	go func() { _, err := s.Fetch(t.Context(), req); errB <- err }()
+	go func() { _, err := s.Fetch(ctx, req); errB <- err }()
 	for {
 		s.mu.Lock()
 		n := 0
@@ -958,13 +969,16 @@ func TestFlightIsolation(t *testing.T) {
 		if n == 2 {
 			break
 		}
+		if ctx.Err() != nil {
+			t.Fatalf("second fetch did not join the first: %d waiters", n)
+		}
 		time.Sleep(time.Millisecond)
 	}
 	cancelA()
 	if err := <-errA; kindOf(err) != contracts.ErrTimeout {
 		t.Fatalf("canceled caller: %v", err)
 	}
-	close(release)
+	unblock()
 	if err := <-errB; err != nil {
 		t.Fatalf("other caller inherited the cancellation: %v", err)
 	}

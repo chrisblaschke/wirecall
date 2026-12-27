@@ -145,15 +145,6 @@ func normalize(v any) any {
 	return out
 }
 
-// ProjectTableFields keeps requested dot paths as column names.
-func ProjectTableFields(data any, fields []string) any {
-	keys := splitFields(fields)
-	if len(keys) == 0 {
-		return data
-	}
-	return mapItems(data, tableProjection(keys))
-}
-
 func tableProjection(keys []string) func(any) any {
 	paths := make([][]string, len(keys))
 	for i, key := range keys {

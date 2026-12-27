@@ -402,22 +402,6 @@ func TestViolationString(t *testing.T) {
 	}
 }
 
-// TestOwnedPackages scans the real repository and requires the session
-// boundary packages to be clean even while other packages are in flux.
-func TestOwnedPackages(t *testing.T) {
-	r, err := VerifyRepo(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range r.Violations {
-		for _, dir := range []string{"internal/transport/", "internal/config/", "internal/contracts/", "internal/app/", "internal/zdrverify/", "go."} {
-			if strings.HasPrefix(v.File, dir) {
-				t.Error(v)
-			}
-		}
-	}
-}
-
 // TestVerifyRepo is the release gate (prove-zdr check 2): the whole
 // repository must pass every rule.
 func TestVerifyRepo(t *testing.T) {
