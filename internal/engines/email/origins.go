@@ -76,7 +76,7 @@ func (e Engine) Plan(in c.Input) (c.EnginePlan, error) {
 			return p, c.UsageError("provide 1 to 25 addresses")
 		}
 		for _, address := range addresses {
-			if d, ok := parse(address); ok {
+			if d, ok := parse(strings.TrimSpace(address)); ok {
 				domains = append(domains, d)
 			}
 		}

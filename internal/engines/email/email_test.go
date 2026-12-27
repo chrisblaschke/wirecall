@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,22 @@ func TestExamplesAndPrivacy(t *testing.T) {
 	for _, v := range p.Targets {
 		if v.Kind != c.EventDNS {
 			t.Fatal(v)
+		}
+	}
+}
+
+func TestPaddedAddressPlan(t *testing.T) {
+	e := Engine{Kind: "verify"}
+	for _, dnsOnly := range []bool{false, true} {
+		in := c.Input{Args: map[string]any{"email": "a@example.org", "no-pgp": dnsOnly, "no-smtp": dnsOnly, "no-gravatar": dnsOnly}}
+		want, err := e.Plan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Args["email"] = " \ta@example.org  "
+		got, err := e.Plan(in)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("dnsOnly=%v: padded plan %+v, want %+v, err %v", dnsOnly, got, want, err)
 		}
 	}
 }
