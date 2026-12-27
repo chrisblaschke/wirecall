@@ -1,12 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -103,6 +104,17 @@ func withProviders(s c.EngineSpec) c.EngineSpec {
 	return s
 }
 
+// Keep numeric IDs exact in both directions. A decoder alone accepts a
+// stream of values; api run expects exactly one JSON document.
+func decodeAPIJSON(data []byte, dst any) bool {
+	if !json.Valid(data) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(dst) == nil
+}
+
 func (e apiEngine) build(cat *catalog.Catalog, in c.Input) (*plan.BuiltPlan, *c.PaginationSpec, string, error) {
 	op, provider, ok := cat.OperationWithProvider(in.String("op"))
 	if !ok {
@@ -116,7 +128,7 @@ func (e apiEngine) build(cat *catalog.Catalog, in c.Input) (*plan.BuiltPlan, *c.
 	}
 	args := map[string]any{}
 	if raw := in.String("input"); raw != "" {
-		if json.Unmarshal([]byte(raw), &args) != nil || args == nil {
+		if !decodeAPIJSON([]byte(raw), &args) || args == nil {
 			return nil, nil, "", c.UsageError("-i expects a JSON object")
 		}
 	}
@@ -127,7 +139,7 @@ func (e apiEngine) build(cat *catalog.Catalog, in c.Input) (*plan.BuiltPlan, *c.
 	for _, p := range op.Params {
 		if v, ok := kv[p.Name]; ok && p.Type != "string" {
 			var decoded any
-			if json.Unmarshal([]byte(v), &decoded) != nil {
+			if !decodeAPIJSON([]byte(v), &decoded) {
 				return nil, nil, "", c.UsageError("invalid " + p.Type + " for " + p.Name)
 			}
 			args[p.Name] = decoded
@@ -201,13 +213,15 @@ func (e apiEngine) Run(ctx context.Context, in c.Input, env c.Env) c.EngineResul
 
 func runPages(ctx context.Context, net c.Net, r *c.EngineResult, b *plan.BuiltPlan, pg *c.PaginationSpec, path string) error {
 	req := b.Request()
-	pos := 0
+	var pos big.Int
 	if pg != nil {
 		if pg.Style == c.PageStyle {
-			pos = 1
+			pos.SetInt64(1)
 		}
 		if values := b.QueryParams[pg.ParamName]; len(values) > 0 {
-			pos, _ = strconv.Atoi(values[0])
+			if _, ok := pos.SetString(values[0], 10); !ok {
+				return c.UsageError("invalid pagination parameter")
+			}
 		}
 		path = cmp.Or(path, pg.ItemsPath)
 	}
@@ -224,12 +238,12 @@ func runPages(ctx context.Context, net c.Net, r *c.EngineResult, b *plan.BuiltPl
 		if done || pg == nil || len(items) == 0 {
 			return nil
 		}
+		step := 1
 		if pg.Style == c.OffsetStyle {
-			pos += len(items)
-		} else {
-			pos++
+			step = len(items)
 		}
-		req = b.RequestWith(map[string]string{pg.ParamName: strconv.Itoa(pos)})
+		pos.Add(&pos, big.NewInt(int64(step)))
+		req = b.RequestWith(map[string]string{pg.ParamName: pos.String()})
 	}
 	return nil
 }
@@ -248,7 +262,7 @@ func pageItems(resp *c.HTTPResponse, req c.HTTPRequest, path string) ([]any, boo
 		return nil, true, nil
 	}
 	var root any
-	if err := json.Unmarshal(resp.Body, &root); err != nil {
+	if !decodeAPIJSON(resp.Body, &root) {
 		if path != "" || strings.Contains(resp.Get("Content-Type"), "json") {
 			return nil, true, fmt.Errorf("invalid JSON from %s", req.Source)
 		}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -50,6 +51,61 @@ func TestAPISources(t *testing.T) {
 	e, _ := Default().Lookup([]string{"api", "run"})
 	if spec := e.Spec(); len(spec.Sources) != 23 || spec.Validate() != nil {
 		t.Fatalf("incomplete api run sources: %+v", spec.Sources)
+	}
+}
+
+func TestAPIIntegerPrecision(t *testing.T) {
+	e, _ := Default().Lookup([]string{"api", "run"})
+	const id = "9007199254740993"
+	const target = "https://hacker-news.firebaseio.com/v0/item/" + id + ".json"
+	for _, args := range []map[string]any{
+		{"op": "hackernews.item", "input": `{"id":` + id + `}`},
+		{"op": "hackernews.item", "arg": map[string]string{"id": id}},
+	} {
+		p, err := e.Plan(contracts.Input{Args: args})
+		if err != nil || len(p.Targets) != 1 || p.Targets[0].Target != target {
+			t.Errorf("plan %+v, err %v", p, err)
+		}
+	}
+	const body = `{"id":9007199254740993,"kids":[18446744073709551615]}`
+	f := nettest.New().AddJSON("https://hacker-news.firebaseio.com/v0/item/1.json", body)
+	r := e.Run(t.Context(), contracts.Input{Args: map[string]any{"op": "hackernews.item", "input": `{"id":1}`}}, f.Env())
+	got, err := json.Marshal(r.Items)
+	if !r.OK || err != nil || string(got) != "["+body+"]" {
+		t.Fatalf("result %s, err %v, engine error %v", got, err, r.Error)
+	}
+}
+
+func TestAPIIntegerPagination(t *testing.T) {
+	e, _ := Default().Lookup([]string{"api", "run"})
+	const base = "https://hn.algolia.com/api/v1/search?hitsPerPage=10&page="
+	f := nettest.New().AddJSON(base+"9223372036854775807&tags=front_page", `{"hits":[1]}`).
+		AddJSON(base+"9223372036854775808&tags=front_page", `{"hits":[]}`)
+	in := contracts.Input{Args: map[string]any{
+		"op": "hackernews.front_page", "all-pages": true,
+		"input": `{"page":9223372036854775807,"hitsPerPage":1e1}`,
+	}}
+	r := e.Run(t.Context(), in, f.Env())
+	if !r.OK || r.Partial || r.Count != 1 || len(f.URLs()) != 2 {
+		t.Fatal(r, f.URLs())
+	}
+}
+
+func TestAPIStrictJSON(t *testing.T) {
+	e, _ := Default().Lookup([]string{"api", "run"})
+	for _, args := range []map[string]any{
+		{"op": "hackernews.item", "input": `{"id":1} {}`},
+		{"op": "hackernews.item", "arg": map[string]string{"id": "1 trailing"}},
+		{"op": "hackernews.item", "input": `{"id":9007199254740993.5}`},
+	} {
+		if _, err := e.Plan(contracts.Input{Args: args}); err == nil {
+			t.Errorf("accepted invalid arguments %v", args)
+		}
+	}
+	f := nettest.New().AddJSON("https://hacker-news.firebaseio.com/v0/topstories.json", "[1] [2]")
+	r := e.Run(t.Context(), contracts.Input{Args: map[string]any{"op": "hackernews.top_stories"}}, f.Env())
+	if r.OK || r.Count != 0 {
+		t.Fatal(r)
 	}
 }
 

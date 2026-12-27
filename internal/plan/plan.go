@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
+	"math/big"
 	"net/url"
 	"regexp"
 	"slices"
@@ -206,8 +206,17 @@ func validate(spec contracts.ParamSpec, v any) ([]string, bool) {
 	case "boolean":
 		_, valid = v.(bool)
 	case "integer", "number":
-		f, err := strconv.ParseFloat(string(data), 64)
-		valid = err == nil && (spec.Type == "number" || math.Trunc(f) == f)
+		raw := string(data)
+		_, err := strconv.ParseFloat(raw, 64)
+		valid = err == nil
+		if valid && spec.Type == "integer" && strings.ContainsAny(raw, ".eE") {
+			// Accept 1e3 and 1.0, but not fractions rounded away by float64.
+			n, ok := new(big.Rat).SetString(raw)
+			if !ok || !n.IsInt() {
+				return nil, false
+			}
+			data = []byte(n.Num().String())
+		}
 	case "array":
 		valid = data[0] == '['
 	case "object":
